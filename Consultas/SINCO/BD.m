@@ -65,9 +65,15 @@ let
                 {"__Comp", "Clasificador"}, {{"__S", each List.Sum([__V]), type number}}),
             m = Table.Group(g, {"__Comp"}, {{"__C", each Table.Max(_, "__S")[Clasificador], type text}})
         in Record.FromList(m[__C], m[__Comp]),
-    // Reglas manuales: tabla MaestroInsumos si existe; si no, columna "Clasificador manual" de CATALOGO_INSUMOS_CC
-    Manual = try Excel.CurrentWorkbook(){[Name = "MaestroInsumos"]}[Content]
-             otherwise try Table.RenameColumns(Table.SelectColumns(Excel.CurrentWorkbook(){[Name = "CATALOGO_INSUMOS_CC"]}[Content], {"Ins", "Clasificador manual"}), {{"Clasificador manual", "Clasificador"}})
+    // Reglas manuales. Catalogo v2 (2026-12-01; sin columna "Clasificador manual"): filas con Estado = MANUAL / MANUAL (heredado).
+    // Esquema anterior (sin Estado): tabla MaestroInsumos si existe; si no, columna "Clasificador manual" del catalogo.
+    Catalogo0 = try Excel.CurrentWorkbook(){[Name = "CATALOGO_INSUMOS_CC"]}[Content] otherwise null,
+    ManualCatalogo = if Catalogo0 = null or not Table.HasColumns(Catalogo0, {"Ins", "Clasificador", "Estado"})
+        or Table.HasColumns(Catalogo0, "Clasificador manual") then null
+        else Table.SelectColumns(Table.SelectRows(Catalogo0, each Text.StartsWith(ClaveTexto([Estado]), "MANUAL")), {"Ins", "Clasificador"}),
+    Manual = if ManualCatalogo <> null then ManualCatalogo
+             else try Excel.CurrentWorkbook(){[Name = "MaestroInsumos"]}[Content]
+             otherwise try Table.RenameColumns(Table.SelectColumns(Catalogo0, {"Ins", "Clasificador manual"}), {{"Clasificador manual", "Clasificador"}})
              otherwise #table(type table [Ins = nullable text, Clasificador = nullable text], {}),
     ManualValido = Table.SelectRows(Manual, each ClaveTexto([Ins]) <> "" and CategoriaValida([Clasificador])),
     ManualPorInsumo = IndiceUnico(
@@ -101,17 +107,24 @@ let
             in if comp = null then r[#"# CC - Comparativo"] else comp,
     ConComparativo = if EsLegado then Table.ReplaceValue(Base, each [#"# CC - Comparativo"],
         each ComparativoResuelto(_), Replacer.ReplaceValue, {"# CC - Comparativo"}) else Base,
+    // Catalogo v2 (columna Estado): regla MANUAL > comparativo aprobado > clasificador de BD_Origen > mayoritario > zOtros.
+    // Esquema anterior (sin Estado): orden de siempre, aprobado > manual > mayoritario > zOtros.
+    EsV2 = ManualCatalogo <> null,
     Clasificador = (r as record) as nullable text =>
         if not List.Contains({"CC", "ADJUDICADO"}, r[Tipo]) and not EsAsegurado(r) then r[Clasificador]
         else
             let
+                manual0 = Buscar(ManualPorInsumo, ClaveTexto(r[Ins])),
+                manualPrimero = if EsV2 then manual0 else null,
                 comp = ClaveComparativo(r),
-                ins = Buscar(AprobadosPorInsumo, ConInsumo(comp, r)),
-                aprobado0 = if ins <> null then ins else Buscar(AprobadosPorComparativo, comp),
-                aprobado = if aprobado0 <> null or comp = null then aprobado0 else Buscar(AprobadosSinCentro, ClaveSinCentro(r)),
-                manual = if aprobado <> null then null else Buscar(ManualPorInsumo, ClaveTexto(r[Ins])),
-                mayor = if aprobado <> null or manual <> null then null else Buscar(AprobadosPorComparativoMayor, comp)
-            in if aprobado <> null then aprobado else if manual <> null then manual else if mayor <> null then mayor else "zOtros",
+                ins = if manualPrimero <> null then null else Buscar(AprobadosPorInsumo, ConInsumo(comp, r)),
+                aprobado0 = if manualPrimero <> null or ins <> null then ins else Buscar(AprobadosPorComparativo, comp),
+                aprobado = if manualPrimero <> null or aprobado0 <> null or comp = null then aprobado0 else Buscar(AprobadosSinCentro, ClaveSinCentro(r)),
+                manual = if manualPrimero <> null then manualPrimero else if aprobado <> null then null else manual0,
+                origen = if not EsV2 or manual <> null or aprobado <> null or not CategoriaValida(r[Clasificador]) then null else r[Clasificador],
+                mayor = if manual <> null or aprobado <> null or origen <> null then null else Buscar(AprobadosPorComparativoMayor, comp)
+            in if manualPrimero <> null then manualPrimero else if aprobado <> null then aprobado else if manual <> null then manual
+               else if origen <> null then origen else if mayor <> null then mayor else "zOtros",
     Resultado = Table.ReplaceValue(ConComparativo, each [Clasificador], each Clasificador(_), Replacer.ReplaceValue, {"Clasificador"})
 in
     Resultado
