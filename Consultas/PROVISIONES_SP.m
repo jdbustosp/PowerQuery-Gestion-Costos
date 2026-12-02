@@ -16,6 +16,32 @@ let
     // ============================================================
     ListaCarpetas = try List.Distinct(SP_CarpetasCC[Centro de Costos]) otherwise {},
     PrefixMap = FnBuildFolderPrefixMap(ListaCarpetas),
+    // (2026-12-01) Centro de costos EXACTO por el numero que trae la fuente, sin parecidos de nombre
+    // (aprobaciones: "Tipo:" = "343-BOSQUE DE TURPIAL ET1"; provisiones: "Centro_de_costos" = "BOSQUE DE TURPIAL ET1 (343)").
+    // Las filas se siguen eligiendo por el nombre del proyecto. Si la fila trae codigo: va a la carpeta de ese codigo
+    // y, si el codigo no es carpeta del proyecto (indirectos, otro proyecto), se excluye. Sin codigo: como antes.
+    FnCodFuente = (t as any) as nullable record =>
+        let
+            s = if t = null then "" else Text.Trim(Text.From(t)),
+            Digitos = {"0".."9"},
+            par = Text.BetweenDelimiters(s, "(", ")", {0, RelativePosition.FromEnd}, 0),
+            pre = if Text.Contains(s, "-") then Text.Trim(Text.BeforeDelimiter(s, "-")) else "",
+            esCod = (c as text) as logical => c <> "" and Text.Select(c, Digitos) = c
+        in
+            if Text.EndsWith(s, ")") and esCod(Text.Trim(par)) then
+                [Cod = Text.Trim(par), Nombre = Text.Trim(Text.BeforeDelimiter(s, "(", {0, RelativePosition.FromEnd}))]
+            else if esCod(pre) then [Cod = pre, Nombre = Text.Trim(Text.AfterDelimiter(s, "-"))]
+            else null,
+    FnCarpetaExacta = (proy as any, ccFuente as any) as any =>
+        let
+            f = FnCodFuente(ccFuente),
+            porCod = if f = null then null else Record.FieldOrDefault(PrefixMap, f[Cod], null)
+        in
+            if porCod <> null then porCod else FnMatchFolder(if proy = null then "" else Text.From(proy), ListaCarpetas),
+    // Codigo de la fuente que no es carpeta del proyecto -> fuera (si no cargaron las carpetas, no se filtra).
+    FnCodDelProyecto = (ccFuente as any) as logical =>
+        let f = FnCodFuente(ccFuente)
+        in List.IsEmpty(ListaCarpetas) or f = null or Record.HasFields(PrefixMap, f[Cod]),
 
     // ============================================================
     // CONEXION AL ARCHIVO EN SHAREPOINT
@@ -72,9 +98,10 @@ let
                 ccPrefix = Text.Start([#"# OC / Contrato"], 4),
                 fromMap = try Record.Field(PrefixMap, ccPrefix) otherwise null
             in
-                if fromMap <> null then fromMap else FnMatchFolder([PROYECTO], ListaCarpetas)
+                if fromMap <> null then fromMap else FnCarpetaExacta([PROYECTO], Record.FieldOrDefault(_, "Centro_de_costos", null))
         else
-            FnMatchFolder([PROYECTO], ListaCarpetas)
-    , type text)
+            FnCarpetaExacta([PROYECTO], Record.FieldOrDefault(_, "Centro_de_costos", null))
+    , type text),
+    SoloCCProyecto = Table.SelectRows(AgregadoCC, each FnCodDelProyecto(Record.FieldOrDefault(_, "Centro_de_costos", null)))
 in
-    AgregadoCC
+    SoloCCProyecto
