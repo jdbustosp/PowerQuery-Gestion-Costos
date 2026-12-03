@@ -1,18 +1,24 @@
-// ORA_PPTO_V2: filas "PPTO V2" para la BD (columna VT Presupuesto v2), POR INSUMO, desde ORA_PPTO_V2_BD
-// (hoja Actualizacion_ppto del archivo de descargas en SharePoint). Antes era por CBS desde el Cost Sheet
-// ("Presupuesto Aprobado"), sin detalle de paquete ni insumo.
+// ORA_PPTO_V2: filas "PPTO V2" para la BD (columna VT Presupuesto v2), POR INSUMO, con el presupuesto
+// ORIGINAL de Oracle (arbol de presupuesto, ORA_ARBOL). El vigente (hoja Actualizacion_ppto del archivo de
+// descargas) va en "PPTO inicial" (VT Presupuesto, ORA_PPTO_BD). Decision del 2026-12-02: PPTO inicial =
+// vigente, PPTO v2 = el que trae Oracle (p. ej. Versalles 71.966 / 63.666).
 let
-    V2 = ORA_PPTO_V2_BD,
-    Res = Table.FromRecords(List.Transform(Table.ToRecords(V2), (r) => [
-        #"Centro de Costos" = r[Centro de Costos],
-        #"Codigo act" = r[Codigo act],
-        #"Codigo ins" = r[Codigo ins],
-        Ins = r[Ins],
-        Actividad = r[Actividad],
-        Capitulo = r[Capitulo],
-        Subcapitulo = r[Subcapitulo],
+    Arbol = ORA_ARBOL,
+    CC = ORA_FUENTES[CentroCostos],
+    Agrupado = Table.Group(Arbol[Insumos], {"Paquete", "CBS", "Articulo"}, {
+        {"Desc", each List.First(List.Select([Desc], (d) => d <> ""), null), type nullable text},
+        {"UM", each List.First(List.Select([UM], (u) => u <> ""), null), type nullable text},
+        {"VT", each List.Sum([Total]), type nullable number}}),
+    Res = Table.FromRecords(List.Transform(Table.ToRecords(Agrupado), (r) => [
+        #"Centro de Costos" = CC,
+        #"Codigo act" = Arbol[FnCodAct](r[CBS], r[Paquete]),
+        #"Codigo ins" = r[Articulo],
+        Ins = Arbol[FnIns](r[Articulo], r[Desc], r[UM]),
+        Actividad = Arbol[FnActividad](r[CBS]),
+        Capitulo = Arbol[FnNiveles](r[CBS])[Nivel 1],
+        Subcapitulo = r[Paquete],
         Tipo = "PPTO V2",
-        #"VT Presupuesto v2" = r[VT Presupuesto]]),
+        #"VT Presupuesto v2" = r[VT]]),
         type table [#"Centro de Costos" = text, #"Codigo act" = text, #"Codigo ins" = nullable text, Ins = nullable text, Actividad = text,
             Capitulo = nullable text, Subcapitulo = nullable text, Tipo = text, #"VT Presupuesto v2" = nullable number])
 in
