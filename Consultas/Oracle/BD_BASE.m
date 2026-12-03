@@ -122,7 +122,15 @@ let
     FnClaveMaestro = (v as any) as text =>
         let t = try Text.Upper(Text.Trim(FnRemoveAccentMarks(Text.From(v)))) otherwise null
         in if t = null then "" else Text.Combine(List.Select(Text.Split(t, " "), each _ <> ""), " "),
-    MaestroFilas = try Table.SelectRows(
+    // 2026-12-02 (clasificador v2): si CATALOGO_INSUMOS_CC tiene Estado y ya no tiene "Clasificador manual", las reglas
+    // son sus filas MANUAL / MANUAL (heredado) (el catalogo ya migro las de MaestroInsumos). Si no, MaestroInsumos.
+    CatalogoV2 = try Excel.CurrentWorkbook(){[Name = "CATALOGO_INSUMOS_CC"]}[Content] otherwise null,
+    EsCatalogoV2 = CatalogoV2 <> null and Table.HasColumns(CatalogoV2, {"Ins", "Clasificador", "Estado"})
+        and not Table.HasColumns(CatalogoV2, "Clasificador manual"),
+    MaestroFilas = if EsCatalogoV2 then
+            Table.SelectRows(Table.SelectColumns(CatalogoV2, {"Ins", "Clasificador", "Estado"}),
+                each Text.StartsWith(FnClaveMaestro([Estado]), "MANUAL") and FnTieneTexto([Clasificador]) and FnClaveMaestro([Ins]) <> "")
+        else try Table.SelectRows(
             Table.SelectColumns(Excel.CurrentWorkbook(){[Name = "MaestroInsumos"]}[Content], {"Ins", "Clasificador"}),
             each FnTieneTexto([Clasificador]) and FnClaveMaestro([Ins]) <> "")
         otherwise #table({"Ins", "Clasificador"}, {}),
@@ -384,17 +392,49 @@ let
             if r[__D] <= 0 then 0 else List.Max({0, r[__D] - ToNumber0(Record.FieldOrDefault(MapaAsegComp, r[__C], 0))}) / r[__D]),
         DescPorComp[__C]),
     ActConDescarga = List.Buffer(List.Distinct(List.RemoveNulls(List.Transform(Table.ToRecords(FilasAdj), FnClaveAct)))),
+    // REGLA A (2026-12-02, decision del usuario: igual a SINCO, reemplaza la del 18/11 para estos insumos): insumo con
+    // asegurado propio (contrato/OC) que no tiene filas CC ni ADJUDICADO (nunca paso por comparativo ni descarga)
+    // proyecta max(ppto, asegurado): sus filas POR ADJUDICAR llevan max(0, ppto - asegurado del insumo), repartido
+    // en proporcion a su valor. ppto = filas PPTO (presupuesto inicial = V2 desde 2026-12-02).
+    // Llave del insumo: CC|codigo act|nombre sin codigo de articulo ni unidad (el Ins de BD_BASE trae o no el codigo).
+    FnClaveInsA = (r as record) as nullable text =>
+        let n = FnClaveMaestro(FnSinUM(FnSinCodigoArt(r[Ins])))
+        in if n = "" or r[Codigo act] = null or r[Codigo act] = "" then null else r[Centro de Costos] & "|" & r[Codigo act] & "|" & n,
+    InsConCompA = let l = List.Distinct(List.RemoveNulls(List.Transform(
+            Table.ToRecords(Table.SelectRows(AddVUAseg, each [Tipo] = "CC" or [Tipo] = "ADJUDICADO")), FnClaveInsA)))
+        in Record.FromList(List.Repeat({true}, List.Count(l)), l),
+    AsegInsA = FnSumaPor("CONTRATO", "VT Asegurada", FnClaveInsA),
+    AsegInsA2 = FnSumaPor("COMPRAS", "VT Asegurada", FnClaveInsA),
+    FnAsegInsA = (k as nullable text) as number => ToNumber0(FnBuscar(AsegInsA, k)) + ToNumber0(FnBuscar(AsegInsA2, k)),
+    PptoInsA = FnSumaPor("PPTO", "VT Presupuesto", FnClaveInsA),
+    PorAdjInsA = FnSumaPor("POR ADJUDICAR", "Valor Total ppto (CC)", FnClaveInsA),
+    FnEsReglaA = (k as nullable text) as logical =>
+        k <> null and FnAsegInsA(k) > 0 and not Record.HasFields(InsConCompA, k) and ToNumber0(FnBuscar(PorAdjInsA, k)) > 0,
+    // Lo que la regla A ya cubre no cuenta en la regla del 18/11 de su actividad (ni su por adjudicar ni su asegurado)
+    ClavesReglaA = List.Buffer(List.Select(Record.FieldNames(PorAdjInsA), FnEsReglaA)),
+    FnActDeClave = (k as text) as text => Text.BeforeDelimiter(k, "|", {0, RelativePosition.FromEnd}),
+    ReglaAPorAct = let t = Table.FromRecords(List.Transform(ClavesReglaA, (k) =>
+                [A = FnActDeClave(k), PA = ToNumber0(FnBuscar(PorAdjInsA, k)), AS = FnAsegInsA(k)]), type table [A = text, PA = number, AS = number]),
+            g = Table.Group(t, {"A"}, {{"R", each [PA = List.Sum([PA]), AS = List.Sum([AS])], type record}})
+        in Record.FromList(g[R], g[A]),
+    FnProyReglaA = (r as record) as nullable number =>
+        let k = FnClaveInsA(r)
+        in if not FnEsReglaA(k) then null
+           else let p = ToNumber0(FnBuscar(PptoInsA, k)), a = FnAsegInsA(k), tot = ToNumber0(FnBuscar(PorAdjInsA, k))
+                in if tot = 0 then 0 else List.Max({0, p - a}) * ToNumber0(r[#"Valor Total ppto (CC)"]) / tot,
     PorAdjAct = FnSumaPor("POR ADJUDICAR", "Valor Total ppto (CC)", FnClaveAct),
     FnFactorPorAdj = (r as record) as number =>
         let
             k = FnClaveAct(r),
-            pa = if k = null then null else FnBuscar(PorAdjAct, k),
-            aseg = ToNumber0(r[vtAsegAct])
+            ra = if k = null then null else FnBuscar(ReglaAPorAct, k),
+            pa = if k = null then null else ToNumber0(FnBuscar(PorAdjAct, k)) - (if ra = null then 0 else ra[PA]),
+            aseg = ToNumber0(r[vtAsegAct]) - (if ra = null then 0 else ra[AS])
         in if k = null or List.Contains(ActConDescarga, k) or pa = null or pa <= 0 then 1
            else List.Max({0, pa - aseg}) / pa,
     AplicarProyeccion = Table.AddColumn(ConAsegActividad, "VT Proyectado Colsubsidio", each
         if [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS" then (if ToNumber0([VT Asegurada]) <> 0 then [VT Asegurada] else null)
-        else if [Tipo] = "POR ADJUDICAR" then ToNumber0([#"Valor Total ppto (CC)"]) * FnFactorPorAdj(_)
+        else if [Tipo] = "POR ADJUDICAR" then
+            (let ra = FnProyReglaA(_) in if ra <> null then ra else ToNumber0([#"Valor Total ppto (CC)"]) * FnFactorPorAdj(_))
         else if [Tipo] = "ADJUDICADO" then
             ToNumber0([#"Valor Total ppto (CC)"]) * ToNumber0(Record.FieldOrDefault(MapaFactorComp, FnClaveCompP(_), 0))
         else null,
