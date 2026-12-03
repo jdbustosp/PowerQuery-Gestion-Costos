@@ -119,6 +119,12 @@ let
         let t = try Text.Trim(Text.From(a)) otherwise null
         in if t = null or not Text.Contains(t, " - ") then null else Text.BeforeDelimiter(t, " - "),
     ConNiveles = Table.AddColumn(SinCodigo, "__N", each Arbol[FnNiveles](FnCod([Actividad]))),
-    Resultado = Table.ExpandRecordColumn(ConNiveles, "__N", Arbol[NombresNivel])
+    ConNivelesExp = Table.ExpandRecordColumn(ConNiveles, "__N", Arbol[NombresNivel]),
+
+    // ---------- columnas que la hoja BD no necesita (igual que en los libros SINCO, mas las siempre vacias en Oracle) ----------
+    // No las usa ninguna dinamica, campo calculado, formula, consulta ni el portal. Se quitan al final: BD_BASE las usa por dentro.
+    // NO quitar: Cant. aprobacion y Cantidad asegurada (campos calculados), V/U asegurada (la lee SINCO), No_Prov seg (portal).
+    ColumnasSobrantes = {"#SALIDA", "V/U aprobacion", "V/U ppto (CC)", "V/U CC cons", "No_Prov", "Material", "Piso", "Cantidad Consumido"},
+    Resultado = Table.RemoveColumns(ConNivelesExp, ColumnasSobrantes, MissingField.Ignore)
 in
     Table.Buffer(Resultado)
