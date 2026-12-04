@@ -9,8 +9,8 @@
 //     el invertido sigue en la fila de la OC (Valor Recepcion de COMPRAS.xls), asi no se duplica.
 //     La fila de la OC deja vacia su Cantidad Cortes cuando la OC tiene entradas (como en SINCO).
 //   Salidas/Reintegros -> #SALIDA = Registro, Cantidad Cons Cols = Cantidad, VT Cons Cols = Valor.
-//   Oracle no dice quien recibe el material: la entrada lleva el proveedor de la OC y la salida
-//   "(sin contratista Oracle)".
+//   Oracle no dice quien recibe el material: entradas y salidas llevan el proveedor de la OC
+//   (Juan, 2026-12-04: ya no se usa "(sin contratista Oracle)").
 let
     Arbol = ORA_ARBOL,
     CC = ORA_FUENTES[CentroCostos],
@@ -51,7 +51,7 @@ let
         Subcapitulo = if ent or r[Paquete] = "" then null else r[Paquete],
         #"# OC / Contrato" = r[Orden],
         #"#ENTRADA" = if ent then r[Registro] else null, #"#SALIDA" = if ent then null else r[Registro],
-        #"Nombre Contratista" = if ent then Record.FieldOrDefault(ProveedorOC, r[Orden], null) else "(sin contratista Oracle)",
+        #"Nombre Contratista" = Record.FieldOrDefault(ProveedorOC, r[Orden], null),
         #"Descripcion contrato" = r[Proceso],
         #"Cantidad Comprado" = null, #"VT Comprado" = null, #"V/U Comprado" = null,
         #"Cantidad Cortes" = if ent then r[Cantidad] else null, #"VT Cortes" = null,

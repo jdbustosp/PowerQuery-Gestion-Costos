@@ -814,20 +814,63 @@ let
         "Centro de Costos", each FnCCOC([OC]), type text),
         "# CC - Comparativo", each "SIN CUADRO COMPARATIVO", type text),
     ConFacturas = Table.Combine({ConOCd, Table.AddColumn(FilasFactura, "__OC", each [OC], type text)}),
-    // OC y factura de cada fila. Provision: la OC que dice si existe en SINCO; si no, la de SINCO por NIT + factura.
+    // OC y factura de cada fila. Provision (Oracle, 2026-12-04): cascada; el contratista sale de Oracle por la OC.
+    //  1 OC escrita + factura en esa OC (OK) / 2 NIT + factura (corrige la OC escrita) / 3 lo mismo con la factura
+    //  limpia (AJTE, NC-, AJT-FRA...: cada parte con digitos) / 4 factura sola si su numero es unico en Oracle /
+    //  5 OC escrita sin factura, si existe y es del mismo NIT / si no, sin OC. "Validacion OC" deja la marca.
+    FactLlaves = Table.Buffer(Table.SelectRows(Table.AddColumn(FactTodas, "__N", each FnNITDin([NIT]), type text),
+        each [FacturaClave] <> "" and [OC] <> "")),
+    SetOCFact = let k = List.Distinct(List.Transform(Table.ToRecords(FactLlaves), each [OC] & "|" & [FacturaClave]))
+        in Record.FromList(List.Repeat({true}, List.Count(k)), k),
+    MapaFactUnica = let g = Table.Group(FactLlaves, {"FacturaClave"}, {{"N", each List.Count(List.Distinct([__N])), Int64.Type},
+            {"OC", each List.Mode([OC]), type text}}), u = Table.SelectRows(g, each [N] = 1)
+        in Record.FromList(u[OC], u[FacturaClave]),
+    MapaNitOC = let g = Table.Group(Table.SelectRows(FactLlaves, each [__N] <> ""), {"OC"}, {{"N", each List.Mode([__N]), type text}})
+        in Record.FromList(g[N], g[OC]),
+    FacturadoNF = let g = Table.Group(FactLlaves, {"__N", "FacturaClave"}, {{"V", each List.Sum(List.Transform([Valor], each _ ?? 0)), type number}})
+        in Record.FromList(g[V], List.Transform(Table.ToRecords(g), each [__N] & "|" & [FacturaClave])),
+    ProvisionadoNF = let
+            t = Table.SelectRows(Table.AddColumn(Table.SelectRows(ConFacturas, each [Tipo] = "PROVISIONES"), "__K",
+                each FnNITDin([NIT]) & "|" & FnFacturaDin([No_Factura]), type text), each not Text.EndsWith([__K], "|")),
+            g = Table.Group(t, {"__K"}, {{"V", each FnSumaDin([VR_Bruto_con_desc]), type number}})
+        in Record.FromList(g[V], g[__K]),
+    FnOCValida = (oc as nullable text) as logical => oc <> null and oc <> "" and List.Contains(OCsValidas, oc),
+    FnUbicarProv = (w as nullable text, nit as text, clave as text, crudo as text) as record =>
+        let
+            w1 = if FnOCValida(w) then w else null,
+            porNit = (c as text) as nullable text => if c = "" or nit = "" then null else Record.FieldOrDefault(MapaFactOC, nit & "|" & c, null),
+            partes = List.Select(List.Transform(Text.SplitAny(Text.Upper(crudo), " -_/.#"), FnFacturaDin),
+                each _ <> "" and _ <> clave and Text.Select(_, {"0".."9"}) <> ""),
+            ocLimpia = List.First(List.Select(List.Transform(partes, (c) => [C = c, O = porNit(c)]), each FnOCValida([O])), null),
+            ocNit = porNit(clave),
+            ocUnica = if clave = "" then null else Record.FieldOrDefault(MapaFactUnica, clave, null),
+            nitW = if w1 = null then null else Record.FieldOrDefault(MapaNitOC, w1, null),
+            r = if w1 <> null and clave <> "" and Record.HasFields(SetOCFact, w1 & "|" & clave) then [O = w1, C = clave, V = "OK"]
+                else if FnOCValida(ocNit) then [O = ocNit, C = clave, V = if w1 = null then "Tomada de la factura" else "Corregida por factura"]
+                else if ocLimpia <> null then [O = ocLimpia[O], C = ocLimpia[C], V = if w1 = null or w1 = ocLimpia[O] then "Tomada de la factura (formato)" else "Corregida por factura (formato)"]
+                else if FnOCValida(ocUnica) then [O = ocUnica, C = clave, V = "Tomada de la factura (NIT distinto)"]
+                else if w1 <> null and (nitW = null or nit = "" or nitW = nit) then [O = w1, C = clave, V = "Tomada de la OC escrita"]
+                else if w1 <> null then [O = null, C = clave, V = "Revisar: OC de otro proveedor"]
+                else if w <> null and w <> "" then [O = null, C = clave, V = "Revisar: OC escrita no existe"]
+                else [O = null, C = clave, V = "Sin OC ni factura en Oracle"],
+            fact = Record.FieldOrDefault(FacturadoNF, nit & "|" & r[C], null),
+            prov = Record.FieldOrDefault(ProvisionadoNF, nit & "|" & r[C], null),
+            dup = r[O] <> null and fact <> null and prov <> null and fact > 0 and prov - fact > 1000000
+        in if dup then r & [V = "Posible duplicado"] else r,
     ConUbicacion = Table.AddColumn(ConFacturas, "__U", each
-        if [Tipo] = "FACTURA" then [O = [OC], F = [Factura]]
+        if [Tipo] = "FACTURA" then [O = [OC], F = [Factura], V = null]
         else if [Tipo] = "PROVISIONES" then
             let
                 clave = FnFacturaDin([No_Factura]),
-                ocS = if clave = "" then null else Record.FieldOrDefault(MapaFactOC, FnNITDin([NIT]) & "|" & clave, null),
-                oc = if List.Contains(OCsValidas, [__OC]) then [__OC] else if ocS <> null and List.Contains(OCsValidas, ocS) then ocS else null
-            in [O = oc, F = if clave = "" then "(sin factura)"
-                    else Record.FieldOrDefault(TextoFactura, (if oc = null then "" else oc) & "|" & clave, FnTextoODef([No_Factura]))]
-        else [O = if List.Contains(OCsValidas, [__OC]) then [__OC] else null, F = "(sin factura)"]),
-    Ubicadas = Table.Buffer(Table.AddColumn(Table.AddColumn(
+                u = FnUbicarProv([__OC], FnNITDin([NIT]), clave, FnTextoODef([No_Factura])),
+                oc = u[O]
+            in [O = oc, V = u[V], F = if clave = "" then "(sin factura)"
+                    else Record.FieldOrDefault(TextoFactura, (if oc = null then "" else oc) & "|" & u[C], FnTextoODef([No_Factura]))]
+        else [O = if List.Contains(OCsValidas, [__OC]) then [__OC] else null, F = "(sin factura)", V = null]),
+    Ubicadas = Table.Buffer(Table.AddColumn(Table.AddColumn(Table.AddColumn(
         Table.RemoveColumns(ConUbicacion, {"OC", "Factura"}, MissingField.Ignore),
-        "OC", each [__U][O], type text), "Factura", each if [__U][O] = null then null else [__U][F], type text)),
+        "OC", each [__U][O], type text), "Factura", each if [__U][O] = null then null else [__U][F], type text),
+        "Validacion OC", each [__U][V], type nullable text)),
     NoProvPorOC = Table.Group(Table.SelectRows(Ubicadas, each [OC] <> null and FnTieneTexto([No_Prov])), {"OC"}, {
         {"No_Prov OC", each Text.Combine(List.Sort(List.Distinct(List.Transform([No_Prov], each Text.From(try Int64.From(Number.From(_)) otherwise _))), each try Number.From(_) otherwise 0), " | "), type text}}),
     ConDimOC = Table.ExpandTableColumn(Table.NestedJoin(Ubicadas, {"OC"}, DimOCCompleta, {"__OC"}, "D", JoinKind.LeftOuter),
@@ -964,7 +1007,7 @@ let
         if [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS" then ToNumber0([Cantidad asegurada]) else 0, type number),
     ConValorAsegSINCO = Table.AddColumn(ConCantidadAsegSINCO, "VT asegurado Oracle", each
         if [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS" then ToNumber0([VT Asegurada]) else 0, type number),
-    FinalRecortada = Table.SelectColumns(ConValorAsegSINCO, ColumnasFinalesArboleda & {"OC", "Tipo OC", "CC OC", "Contratista OC", "Clasificador OC", "Factura", "Invertido factura", "No_Prov seg", "Fila real", "Aseg prov", "Comp prov", "Inv prov", "Desc prov", "Teorico fijo", "Clasif desperdicio", "Contratista almacen", "VT Adicionales",
+    FinalRecortada = Table.SelectColumns(ConValorAsegSINCO, ColumnasFinalesArboleda & {"OC", "Tipo OC", "CC OC", "Contratista OC", "Clasificador OC", "Factura", "Invertido factura", "Validacion OC", "No_Prov seg", "Fila real", "Aseg prov", "Comp prov", "Inv prov", "Desc prov", "Teorico fijo", "Clasif desperdicio", "Contratista almacen", "VT Adicionales",
         "Cant. entradas", "Cant. salidas", "Cant. teorica", "Material", "Tipologia", "TipoElemento", "Piso", "Codigo ins", "Cantidad Oracle clasificado", "VT Oracle clasificado", "Cantidad asegurada Oracle", "VT asegurado Oracle"}, MissingField.UseNull),
 
     TablaMaestraFinal = Table.Buffer(FinalRecortada)

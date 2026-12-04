@@ -66,8 +66,19 @@ let
         try [Tipo] <> null and Text.Upper(Text.Trim([Tipo])) = "DIRECTOS" otherwise false
     ),
 
+    // 1b. (2026-12-04) El consolidador une los archivos distinguiendo mayusculas: un proyecto que trae
+    // "No_Orden_Contrato" queda en "No_Orden_Contrato2", "3"... (Excel no repite encabezados). Se unen en
+    // No_Orden_contrato: la primera de esas columnas que traiga dato.
+    FnVacio = (v as any) as logical => v = null or (try Text.Trim(Text.From(v)) = "" otherwise false),
+    ColsOC = List.Select(Table.ColumnNames(FiltroDirectos), each Text.StartsWith(_, "No_Orden_Contrato", Comparer.OrdinalIgnoreCase)),
+    ColsOCOrden = List.Sort(ColsOC, (a, b) => Value.Compare(if a = "No_Orden_contrato" then "" else a, if b = "No_Orden_contrato" then "" else b)),
+    OCUnida = if List.Count(ColsOC) <= 1 and List.Contains(ColsOC, "No_Orden_contrato") then FiltroDirectos
+        else Table.RenameColumns(Table.RemoveColumns(
+            Table.AddColumn(FiltroDirectos, "__OCU", (r) => List.First(List.Select(List.Transform(ColsOCOrden, (c) => Record.Field(r, c)), each not FnVacio(_)), null)),
+            ColsOC), {{"__OCU", "No_Orden_contrato"}}),
+
     // 2. Renombrar columnas clave hacia BD.m
-    ColumnasRenombradas = Table.RenameColumns(FiltroDirectos, {
+    ColumnasRenombradas = Table.RenameColumns(OCUnida, {
         {"Nombre_prov", "Nombre Contratista"},
         {"No_Orden_contrato", "# OC / Contrato"},
         // Solo filas DIRECTOS: su Clasificador_Actividad usa el catalogo de clasificadores del libro
