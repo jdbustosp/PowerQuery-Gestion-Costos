@@ -240,7 +240,12 @@ let
             partes = List.Select(Text.SplitAny(t1, " ,;:-_/\()'""#" & "#(tab)"), each _ <> "" and not List.Contains(SufijosSociales, _)),
             k = Text.Select(Text.Combine(partes, ""), {"A".."Z", "0".."9"})
         in if k = "" then null else k,
-    FilasSinco = Table.SelectRows(FiltroTipoValido, each ([Tipo] = "CONTRATO" or [Tipo] = "COMPRAS") and FnTieneTexto([Nombre Contratista])),
+    // Oracle (2026-12-04): las salidas de almacen llevan "(sin contratista Oracle)" porque Oracle no dice quien recibe.
+    // Esa etiqueta no cuenta para el nombre de la OC (antes ganaba la moda y pisaba al proveedor, p. ej. HOLCIM)
+    // y las filas que la traen la conservan (Contratista almacen de las salidas).
+    FnEsSinContratista = (v as any) as logical => Text.StartsWith(Text.Upper(FnTextoODef(v)), "(SIN CONTRATISTA"),
+    FilasSinco = Table.SelectRows(FiltroTipoValido, each ([Tipo] = "CONTRATO" or [Tipo] = "COMPRAS") and FnTieneTexto([Nombre Contratista])
+        and not FnEsSinContratista([Nombre Contratista])),
     FnMapaModa = (tbl as table, claveFn as function, valorCol as text) as record =>
         let
             conClave = Table.SelectRows(Table.AddColumn(tbl, "__K", each claveFn(_), type text), each [__K] <> null and [__K] <> ""),
@@ -259,7 +264,7 @@ let
     BaseClasificadaFinal = Table.AddColumn(BaseClasificada, "__NombreFinal", each
             let
                 propio = if FnTieneTexto([Nombre Contratista]) then [Nombre Contratista] else null,
-                n1 = FnBuscar(NombrePorOC, FnOCKeyValida([#"# OC / Contrato"])),
+                n1 = if FnEsSinContratista(propio) then propio else FnBuscar(NombrePorOC, FnOCKeyValida([#"# OC / Contrato"])),
                 n2 = if n1 <> null then n1 else FnBuscar(NombrePorOC, FnBuscar(OCPorComp, FnTextoODef([#"# CC - Comparativo"]))),
                 n3 = if n2 <> null then n2 else FnBuscar(NombrePorClave, FnClaveNombre(propio)),
                 cand = if n3 <> null then n3 else propio,
@@ -766,7 +771,8 @@ let
     DimOC = Table.Group(Table.SelectRows(FilasOC, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"), {"__OC"}, {
         {"Tipo OC", each if List.Contains([Tipo], "CONTRATO") then "Contrato" else "Orden de compra", type text},
         {"CC OC", each FnModaTxt([Centro de Costos]), type text},
-        {"Contratista OC", each let c = FnModaTxt([Nombre Contratista]) in if c = null then "(sin contratista)" else c, type text}}),
+        {"Contratista OC", each let c = FnModaTxt(List.Select([Nombre Contratista], (n) => not FnEsSinContratista(n)))
+            in if c = null then "(sin contratista)" else c, type text}}),
     ClasifDin = Table.Group(Table.SelectRows(FilasOC, each [Tipo] <> "PROVISIONES"), {"__OC"}, {{"Clasificador OC", each FnModaTxt([Clasificador]), type text}}),
     DimOCCompleta = Table.Buffer(Table.TransformColumns(
         Table.ExpandTableColumn(Table.NestedJoin(DimOC, {"__OC"}, ClasifDin, {"__OC"}, "C", JoinKind.LeftOuter), "C", {"Clasificador OC"}),
