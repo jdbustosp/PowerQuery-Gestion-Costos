@@ -801,11 +801,40 @@ let
         Table.ExpandTableColumn(Table.NestedJoin(
             Table.SelectRows(InvertidoOC, each List.Contains(OCsValidas, [__OC])), {"__OC"}, FacturadoOC, {"OC"}, "F", JoinKind.LeftOuter), "F", {"__Fact"}),
         "__Dif", each [__Inv] - (if [__Fact] = null then 0 else [__Fact]), type number), each Number.Abs([__Dif]) >= 1),
+    // Entradas sin factura en Oracle (2026-12-10): el saldo (sin factura) de la OC se asigna a las facturas de sus
+    // provisiones que Oracle no tiene, en orden de numero de factura (Fecha_Factura se recorta antes), hasta el bruto
+    // de cada una. Solo saldo y bruto positivos y provisiones ubicadas sin marca de revisar ni posible duplicado.
+    // Lo que sobra sigue en (sin factura). La cascada de OC (SetOCFact, MapaFactOC...) sigue solo con Oracle.
+    ProvSinFactOra = let
+            p = Table.SelectRows(ConOCd, each [Tipo] = "PROVISIONES" and FnFacturaDin([No_Factura]) <> ""),
+            u = List.Transform(Table.ToRecords(p), (r) =>
+                let x = FnUbicarProv(r[__OC], FnNITDin(r[NIT]), FnFacturaDin(r[No_Factura]), FnTextoODef(r[No_Factura]))
+                in [OC = x[O], Clave = x[C], V = x[V], Texto = FnTextoODef(r[No_Factura]),
+                    Bruto = r[VR_Bruto_con_desc]]),
+            ok = List.Select(u, each [OC] <> null and [Clave] <> "" and not Text.StartsWith([V] ?? "", "Revisar")
+                and [V] <> "Posible duplicado" and not Record.HasFields(TextoFactura, [OC] & "|" & [Clave])),
+            t = Table.FromRecords(ok, type table [OC = text, Clave = text, V = any, Texto = text, Bruto = any]),
+            g = Table.Group(t, {"OC", "Clave"}, {{"Texto", each List.First([Texto]), type text},
+                {"Bruto", each FnSumaDin([Bruto]), type number}})
+        in Table.SelectRows(g, each [Bruto] >= 1),
+    AsignaSaldo = let
+            mapaS = Record.FromList(SaldoDin[__Dif], SaldoDin[__OC]),
+            cand = Table.SelectRows(ProvSinFactOra, each Record.FieldOrDefault(mapaS, [OC], 0) >= 1),
+            porOC = Table.Group(cand, {"OC"}, {{"L", each Table.Sort(_, {{"Clave", Order.Ascending}}), type table}}),
+            filas = List.Combine(List.Transform(Table.ToRecords(porOC), (g) =>
+                List.Accumulate(Table.ToRecords(g[L]), [R = Record.Field(mapaS, g[OC]), F = {}], (st, f) =>
+                    let a = List.Min({st[R], f[Bruto]}) in if a < 1 then st
+                    else [R = st[R] - a, F = st[F] & {[OC = g[OC], Clave = f[Clave], Factura = f[Texto], #"Invertido factura" = a]}])[F]))
+        in Table.Buffer(Table.FromRecords(filas, type table [OC = text, Clave = text, Factura = text, #"Invertido factura" = number])),
+    MapaAsignado = let g = Table.Group(AsignaSaldo, {"OC"}, {{"A", each List.Sum([Invertido factura]), type number}}) in Record.FromList(g[A], g[OC]),
+    TextoFactura2 = Record.Combine({TextoFactura, Record.FromList(AsignaSaldo[Factura], List.Transform(Table.ToRecords(AsignaSaldo), each [OC] & "|" & [Clave]))}),
     FilasFacturaBase = Table.Combine({
         Table.SelectColumns(Table.SelectRows(PorFactura, each [FacturaClave] <> ""), {"OC", "Factura", "Invertido factura"}),
+        Table.SelectColumns(AsignaSaldo, {"OC", "Factura", "Invertido factura"}),
         Table.Group(Table.Combine({
             Table.SelectColumns(Table.TransformColumns(Table.SelectRows(PorFactura, each [FacturaClave] = ""), {{"Factura", each "(sin factura)", type text}}), {"OC", "Factura", "Invertido factura"}),
-            Table.FromRecords(List.Transform(Table.ToRecords(SaldoDin), (r) => [OC = r[__OC], Factura = "(sin factura)", #"Invertido factura" = r[__Dif]]),
+            Table.FromRecords(List.Select(List.Transform(Table.ToRecords(SaldoDin), (r) => [OC = r[__OC], Factura = "(sin factura)",
+                #"Invertido factura" = r[__Dif] - Record.FieldOrDefault(MapaAsignado, r[__OC], 0)]), each Number.Abs([Invertido factura]) >= 1),
                 type table [OC = text, Factura = text, #"Invertido factura" = number])}),
             {"OC", "Factura"}, {{"Invertido factura", each List.Sum([Invertido factura]), type number}})}),
     FilasFactura = Table.AddColumn(Table.AddColumn(Table.AddColumn(Table.AddColumn(FilasFacturaBase,
@@ -830,7 +859,7 @@ let
     FacturadoNF = let g = Table.Group(FactLlaves, {"__N", "FacturaClave"}, {{"V", each List.Sum(List.Transform([Valor], each _ ?? 0)), type number}})
         in Record.FromList(g[V], List.Transform(Table.ToRecords(g), each [__N] & "|" & [FacturaClave])),
     ProvisionadoNF = let
-            t = Table.SelectRows(Table.AddColumn(Table.SelectRows(ConFacturas, each [Tipo] = "PROVISIONES"), "__K",
+            t = Table.SelectRows(Table.AddColumn(Table.SelectRows(ConOCd, each [Tipo] = "PROVISIONES"), "__K",
                 each FnNITDin([NIT]) & "|" & FnFacturaDin([No_Factura]), type text), each not Text.EndsWith([__K], "|")),
             g = Table.Group(t, {"__K"}, {{"V", each FnSumaDin([VR_Bruto_con_desc]), type number}})
         in Record.FromList(g[V], g[__K]),
@@ -865,8 +894,10 @@ let
                 u = FnUbicarProv([__OC], FnNITDin([NIT]), clave, FnTextoODef([No_Factura])),
                 oc = u[O]
             in [O = oc, V = u[V], F = if clave = "" then "(sin factura)"
-                    else Record.FieldOrDefault(TextoFactura, (if oc = null then "" else oc) & "|" & u[C], FnTextoODef([No_Factura]))]
-        else [O = if List.Contains(OCsValidas, [__OC]) then [__OC] else null, F = "(sin factura)", V = null]),
+                    else Record.FieldOrDefault(TextoFactura2, (if oc = null then "" else oc) & "|" & u[C], FnTextoODef([No_Factura]))]
+        // Descuentos (2026-12-10): la factura de su acta de pago (ORA_DESCUENTOS[No_Factura]) si esta en la OC
+        else let o = if List.Contains(OCsValidas, [__OC]) then [__OC] else null, cl = FnFacturaDin([No_Factura])
+            in [O = o, F = if o <> null and cl <> "" then Record.FieldOrDefault(TextoFactura2, o & "|" & cl, "(sin factura)") else "(sin factura)", V = null]),
     Ubicadas = Table.Buffer(Table.AddColumn(Table.AddColumn(Table.AddColumn(
         Table.RemoveColumns(ConUbicacion, {"OC", "Factura"}, MissingField.Ignore),
         "OC", each [__U][O], type text), "Factura", each if [__U][O] = null then null else [__U][F], type text),
@@ -913,17 +944,23 @@ let
         let v = Record.FieldOrDefault(mapa, oc, null), s = Record.FieldOrDefault(MapaSumaFact, oc, null)
         in if v = null or s = null or v <= 0 or s <= 0 then 0 else List.Min({1, v / s}),
     FnNz = (n as nullable number) as number => if n = null then 0 else n,
-    FilasProvFact0 = Table.ExpandTableColumn(Table.NestedJoin(ParesOCProv, {"OC"}, InvPorFactura, {"OC"}, "V", JoinKind.Inner), "V", {"Factura", "Inv prov"}),
+    // Descuentos por factura (2026-12-10): la factura del descuento entra al cruce aunque no tenga entradas
+    DescPorFactura = Table.Group(Table.SelectRows(ConSeg, each [OC] <> null and [Factura] <> null and [Factura] <> "(sin factura)" and FnNz([Valor descuento]) <> 0),
+        {"OC", "Factura"}, {{"Desc prov", each List.Sum([Valor descuento]), type number}}),
+    FactApoyo = Table.Group(Table.Combine({Table.AddColumn(InvPorFactura, "Desc prov", each 0, type number), Table.AddColumn(DescPorFactura, "Inv prov", each 0, type number)}),
+        {"OC", "Factura"}, {{"Inv prov", each List.Sum([Inv prov]), type number}, {"Desc prov", each List.Sum([Desc prov]), type number}}),
+    FilasProvFact0 = Table.ExpandTableColumn(Table.NestedJoin(ParesOCProv, {"OC"}, FactApoyo, {"OC"}, "V", JoinKind.Inner), "V", {"Factura", "Inv prov", "Desc prov"}),
     FilasProvFact = Table.AddColumn(Table.AddColumn(FilasProvFact0,
         "Aseg prov", each FnNz([Inv prov]) * FnFactorOC(MapaAseg, [OC]), type number),
         "Comp prov", each FnNz([Inv prov]) * FnFactorOC(MapaComp, [OC]), type number),
     RepartidoProv = Table.Group(FilasProvFact, {"OC", "No_Prov seg"}, {
-        {"__Rep", each List.Sum([Inv prov]), type number}, {"__RepA", each List.Sum([Aseg prov]), type number}, {"__RepC", each List.Sum([Comp prov]), type number}}),
+        {"__Rep", each List.Sum([Inv prov]), type number}, {"__RepA", each List.Sum([Aseg prov]), type number}, {"__RepC", each List.Sum([Comp prov]), type number},
+        {"__RepD", each List.Sum([Desc prov]), type number}}),
     FnResta = (tabla as table, col as text, rep as text) as table =>
         Table.ReplaceValue(tabla, each Record.Field(_, col), each FnNz(Record.Field(_, col)) - FnNz(Record.Field(_, rep)), Replacer.ReplaceValue, {col}),
-    FilasProvResto = Table.RemoveColumns(FnResta(FnResta(FnResta(
-        Table.ExpandTableColumn(Table.NestedJoin(FilasProvOC, {"OC", "No_Prov seg"}, RepartidoProv, {"OC", "No_Prov seg"}, "R", JoinKind.LeftOuter), "R", {"__Rep", "__RepA", "__RepC"}),
-        "Inv prov", "__Rep"), "Aseg prov", "__RepA"), "Comp prov", "__RepC"), {"__Rep", "__RepA", "__RepC"}),
+    FilasProvResto = Table.RemoveColumns(FnResta(FnResta(FnResta(FnResta(
+        Table.ExpandTableColumn(Table.NestedJoin(FilasProvOC, {"OC", "No_Prov seg"}, RepartidoProv, {"OC", "No_Prov seg"}, "R", JoinKind.LeftOuter), "R", {"__Rep", "__RepA", "__RepC", "__RepD"}),
+        "Inv prov", "__Rep"), "Aseg prov", "__RepA"), "Comp prov", "__RepC"), "Desc prov", "__RepD"), {"__Rep", "__RepA", "__RepC", "__RepD"}),
     // (sin factura) que queda toda en 0 no debe verse: la fila de apoyo se quita si la provision ya tiene facturas.
     FnClavePar = (oc as text, prov as text) as text => oc & "|" & prov,
     PrimeraParT = Table.Buffer(Table.Group(FilasProvFact, {"OC", "No_Prov seg"}, {{"__F", each List.Min([Factura]), type text}})),

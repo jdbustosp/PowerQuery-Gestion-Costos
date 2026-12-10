@@ -4,6 +4,8 @@
 // su contrato sale del informe ACTA DE DESCUENTO (ORA_FUENTES[ACTA_DESCUENTO], opcional): asi el descuento
 // queda en "# OC / Contrato" del contrato/OC. Si el acta no esta o no trae el AD, se deja el AD como antes.
 // Contratista y descripcion: los del contrato/OC (ORA_MOV); si no estan, los del acta.
+// No_Factura (2026-12-10): la factura (Numero) del acta de pago del acta (No. Acta = Recepcion ACP- de FACTURACION);
+// BD_BASE la usa para dejar el descuento en esa factura. Sin acta de pago o sin numero: vacia ((sin factura)).
 let
     Arbol = ORA_ARBOL,
     Limpiar = Arbol[Limpiar],
@@ -11,22 +13,28 @@ let
     Mov = Table.Distinct(Table.SelectColumns(ORA_MOV, {"Orden", "Razon Social", "Titulo"}), {"Orden"}),
     DictRazon = Record.FromList(Mov[Razon Social], Mov[Orden]),
     DictTitulo = Record.FromList(Mov[Titulo], Mov[Orden]),
-    VacioActa = #table({"AD", "Contrato", "Razon", "Objeto"}, {}),
+    VacioActa = #table({"AD", "Contrato", "Razon", "Objeto", "ACP"}, {}),
     Acta = try
         let
             t = ORA_FUENTES[ACTA_DESCUENTO],
             FnCol = (n as text) as list => if Table.HasColumns(t, n) then List.Transform(Table.Column(t, n), Limpiar) else List.Repeat({""}, Table.RowCount(t)),
-            a = Table.FromColumns({FnCol("Record No."), FnCol("No. Contrato"), FnCol("Razon Social"), FnCol("Objeto")}, {"AD", "Contrato", "Razon", "Objeto"})
+            a = Table.FromColumns({FnCol("Record No."), FnCol("No. Contrato"), FnCol("Razon Social"), FnCol("Objeto"), FnCol("No. Acta")}, {"AD", "Contrato", "Razon", "Objeto", "ACP"})
         in Table.Distinct(Table.SelectRows(a, each [AD] <> "" and [Contrato] <> ""), {"AD"})
         otherwise VacioActa,
     DictContrato = Record.FromList(Acta[Contrato], Acta[AD]),
     DictRazonActa = Record.FromList(List.Transform(Acta[Razon], each if _ = "" then null else _), Acta[AD]),
     DictObjetoActa = Record.FromList(List.Transform(Acta[Objeto], each if _ = "" then null else _), Acta[AD]),
+    DictACP = Record.FromList(Acta[ACP], Acta[AD]),
+    // Recepcion ACP- -> factura; si una recepcion tiene varias, la menor (orden fijo)
+    FactACP = try let f = Table.Group(Table.SelectRows(ORA_FACTURAS, each [Documento] <> null and [Documento] <> "" and [Factura] <> null and [Factura] <> ""),
+            {"OC", "Documento"}, {{"F", each List.Min([Factura]), type text}})
+        in Record.FromList(f[F], List.Transform(Table.ToRecords(f), each [OC] & "|" & [Documento])) otherwise [],
     Desc = Table.SelectRows(ORA_ASEGURADO, each [Proceso] = "DESCUENTOS" and ([VT] ?? 0) <> 0),
     Filas = Table.FromRecords(List.Transform(Table.ToRecords(Desc), (r) =>
         let
             esCbs = List.Count(Text.Split(r[CBS], "-")) >= 3,
-            oc = Record.FieldOrDefault(DictContrato, r[Registro], r[Registro])
+            oc = Record.FieldOrDefault(DictContrato, r[Registro], r[Registro]),
+            acp = Record.FieldOrDefault(DictACP, r[Registro], "")
         in [
         #"Centro de Costos" = CC,
         #"Codigo act" = if esCbs then Arbol[FnCodAct](r[CBS], r[Paquete]) else null,
@@ -37,9 +45,10 @@ let
         #"Nombre Contratista" = Record.FieldOrDefault(DictRazon, oc, Record.FieldOrDefault(DictRazonActa, r[Registro], null)),
         #"Descripcion contrato" = Record.FieldOrDefault(DictTitulo, oc, Record.FieldOrDefault(DictObjetoActa, r[Registro], null)),
         #"Valor descuento" = -r[VT],
+        No_Factura = if acp = "" then null else Record.FieldOrDefault(FactACP, oc & "|" & acp, null),
         Tipo = "Descuento"]),
         type table [#"Centro de Costos" = text, #"Codigo act" = text, Actividad = text, Capitulo = text, Subcapitulo = text,
             #"# OC / Contrato" = text, #"Nombre Contratista" = text, #"Descripcion contrato" = text,
-            #"Valor descuento" = number, Tipo = text])
+            #"Valor descuento" = number, No_Factura = nullable text, Tipo = text])
 in
     Table.Buffer(Filas)
