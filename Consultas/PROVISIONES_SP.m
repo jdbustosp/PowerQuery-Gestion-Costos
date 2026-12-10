@@ -54,7 +54,7 @@ let
     // ============================================================
     // FILTRO Y MAPEO
     // ============================================================
-    // 1. Filtrar por el proyecto actual y por Tipo = DIRECTOS
+    // 1. Filtrar por el proyecto actual y por Tipo = DIRECTOS (Oracle: tambien REEMBOLSABLES)
     FiltroProyecto = Table.SelectRows(Origen, each
         try [PROYECTO] <> null and (
             Text.StartsWith(Text.Upper([PROYECTO]), Text.Upper(ParamProyecto)) or
@@ -62,8 +62,11 @@ let
         ) otherwise false
     ),
 
+    // 2026-12-10 (Juan): los libros Oracle (tienen la consulta ORA_CONFIG) traen tambien REEMBOLSABLES; SINCO solo DIRECTOS.
+    EsOracle = Record.HasFields(#shared, "ORA_CONFIG"),
+    TiposProv = if EsOracle then {"DIRECTOS", "REEMBOLSABLES"} else {"DIRECTOS"},
     FiltroDirectos = Table.SelectRows(FiltroProyecto, each
-        try [Tipo] <> null and Text.Upper(Text.Trim([Tipo])) = "DIRECTOS" otherwise false
+        try [Tipo] <> null and List.Contains(TiposProv, Text.Upper(Text.Trim([Tipo]))) otherwise false
     ),
 
     // 1b. (2026-12-04) El consolidador une los archivos distinguiendo mayusculas: un proyecto que trae
