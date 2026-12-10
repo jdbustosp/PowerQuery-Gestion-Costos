@@ -95,8 +95,10 @@ let
         CONTRATOS = FnConEncabezado(FnHoja(FnBinario("CONTRATOS.xls"), false), {"Orden", "CBS", "Articulo"}, "CONTRATOS.xls"),
         ALMACEN = FnConEncabezado(FnHoja(FnBinario("ENTRADAS Y SALIDAS.xls"), false), {"Registro", "Proceso", "Orden", "Articulo"}, "ENTRADAS Y SALIDAS.xls"),
         FACTURACION = FnConEncabezado(FnHoja(FnBinario("FACTURACION.xls"), false), {"Recepcion", "Orden", "Nit"}, "FACTURACION.xls"),
-        ACTA_DESCUENTO = try FnConEncabezado(FnHoja(FnBinario("ACTA DE DESCUENTO.xlsx"), false), {"Record No.", "No. Contrato"}, "ACTA DE DESCUENTO.xlsx")
-            otherwise #table({"Record No.", "Status", "Razon Social", "No. Contrato", "Objeto", "Vr. Descuento"}, {}),
+        // Unifier lo exporta con la dimension de hoja errada (A1:D3): hay que inferirla como en CONTROL.xlsx
+        ACTA_DESCUENTO = if Table.IsEmpty(Table.SelectRows(Archivos, each Text.Upper([Name]) = "ACTA DE DESCUENTO.XLSX"))
+            then #table({"Record No.", "Status", "Razon Social", "No. Contrato", "Objeto", "Vr. Descuento"}, {})
+            else FnConEncabezado(FnHoja(FnBinario("ACTA DE DESCUENTO.xlsx"), true), {"Record No.", "No. Contrato"}, "ACTA DE DESCUENTO.xlsx"),
         FnNum = FnNum
     ]
 in
