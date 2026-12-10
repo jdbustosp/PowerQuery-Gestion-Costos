@@ -1,23 +1,41 @@
 // ORA_DESCUENTOS: descuentos Oracle (ASEGURADO.xls, Proceso DESCUENTOS) con el MISMO esquema que
 // DESCUENTOS de SINCO. Oracle los trae negativos; aqui van en positivo como en SINCO.
-// Contratista y descripcion: los del contrato/OC del registro (ORA_MOV).
+// El valor y la actividad salen de ASEGURADO (una fila por registro y CBS). El registro es un acta AD-;
+// su contrato sale del informe ACTA DE DESCUENTO (ORA_FUENTES[ACTA_DESCUENTO], opcional): asi el descuento
+// queda en "# OC / Contrato" del contrato/OC. Si el acta no esta o no trae el AD, se deja el AD como antes.
+// Contratista y descripcion: los del contrato/OC (ORA_MOV); si no estan, los del acta.
 let
     Arbol = ORA_ARBOL,
+    Limpiar = Arbol[Limpiar],
     CC = ORA_FUENTES[CentroCostos],
     Mov = Table.Distinct(Table.SelectColumns(ORA_MOV, {"Orden", "Razon Social", "Titulo"}), {"Orden"}),
     DictRazon = Record.FromList(Mov[Razon Social], Mov[Orden]),
     DictTitulo = Record.FromList(Mov[Titulo], Mov[Orden]),
+    VacioActa = #table({"AD", "Contrato", "Razon", "Objeto"}, {}),
+    Acta = try
+        let
+            t = ORA_FUENTES[ACTA_DESCUENTO],
+            FnCol = (n as text) as list => if Table.HasColumns(t, n) then List.Transform(Table.Column(t, n), Limpiar) else List.Repeat({""}, Table.RowCount(t)),
+            a = Table.FromColumns({FnCol("Record No."), FnCol("No. Contrato"), FnCol("Razon Social"), FnCol("Objeto")}, {"AD", "Contrato", "Razon", "Objeto"})
+        in Table.Distinct(Table.SelectRows(a, each [AD] <> "" and [Contrato] <> ""), {"AD"})
+        otherwise VacioActa,
+    DictContrato = Record.FromList(Acta[Contrato], Acta[AD]),
+    DictRazonActa = Record.FromList(List.Transform(Acta[Razon], each if _ = "" then null else _), Acta[AD]),
+    DictObjetoActa = Record.FromList(List.Transform(Acta[Objeto], each if _ = "" then null else _), Acta[AD]),
     Desc = Table.SelectRows(ORA_ASEGURADO, each [Proceso] = "DESCUENTOS" and ([VT] ?? 0) <> 0),
     Filas = Table.FromRecords(List.Transform(Table.ToRecords(Desc), (r) =>
-        let esCbs = List.Count(Text.Split(r[CBS], "-")) >= 3 in [
+        let
+            esCbs = List.Count(Text.Split(r[CBS], "-")) >= 3,
+            oc = Record.FieldOrDefault(DictContrato, r[Registro], r[Registro])
+        in [
         #"Centro de Costos" = CC,
         #"Codigo act" = if esCbs then Arbol[FnCodAct](r[CBS], r[Paquete]) else null,
         Actividad = if esCbs then Arbol[FnActividad](r[CBS]) else null,
         Capitulo = if esCbs then Arbol[FnNiveles](r[CBS])[Nivel 1] else null,
         Subcapitulo = if r[Paquete] = "" then null else r[Paquete],
-        #"# OC / Contrato" = r[Registro],
-        #"Nombre Contratista" = Record.FieldOrDefault(DictRazon, r[Registro], null),
-        #"Descripcion contrato" = Record.FieldOrDefault(DictTitulo, r[Registro], null),
+        #"# OC / Contrato" = oc,
+        #"Nombre Contratista" = Record.FieldOrDefault(DictRazon, oc, Record.FieldOrDefault(DictRazonActa, r[Registro], null)),
+        #"Descripcion contrato" = Record.FieldOrDefault(DictTitulo, oc, Record.FieldOrDefault(DictObjetoActa, r[Registro], null)),
         #"Valor descuento" = -r[VT],
         Tipo = "Descuento"]),
         type table [#"Centro de Costos" = text, #"Codigo act" = text, Actividad = text, Capitulo = text, Subcapitulo = text,

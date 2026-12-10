@@ -8,6 +8,8 @@
 //   CONTROL       Cost Sheet con encabezados (equivale al Seguimiento por items de SINCO)
 //   ASEGURADO, COMPRAS (ordenes OC-), CONTRATOS (contratos CO-): con encabezados
 //   ALMACEN (ENTRADAS Y SALIDAS.xls) y FACTURACION (FACTURACION.xls): con encabezados
+//   ACTA_DESCUENTO (ACTA DE DESCUENTO.xlsx, registro de actas de descuento AD-): OPCIONAL; si no esta,
+//                 tabla vacia con sus columnas (el proyecto sigue con el AD como numero de contrato)
 //   FnNum         numero desde texto en formato espanol o ingles ("3.845.646,84", "-")
 // Encabezados duplicados: Power Query los nombra Cantidad, Cantidad_2, Cantidad_3...
 let
@@ -93,6 +95,8 @@ let
         CONTRATOS = FnConEncabezado(FnHoja(FnBinario("CONTRATOS.xls"), false), {"Orden", "CBS", "Articulo"}, "CONTRATOS.xls"),
         ALMACEN = FnConEncabezado(FnHoja(FnBinario("ENTRADAS Y SALIDAS.xls"), false), {"Registro", "Proceso", "Orden", "Articulo"}, "ENTRADAS Y SALIDAS.xls"),
         FACTURACION = FnConEncabezado(FnHoja(FnBinario("FACTURACION.xls"), false), {"Recepcion", "Orden", "Nit"}, "FACTURACION.xls"),
+        ACTA_DESCUENTO = try FnConEncabezado(FnHoja(FnBinario("ACTA DE DESCUENTO.xlsx"), false), {"Record No.", "No. Contrato"}, "ACTA DE DESCUENTO.xlsx")
+            otherwise #table({"Record No.", "Status", "Razon Social", "No. Contrato", "Objeto", "Vr. Descuento"}, {}),
         FnNum = FnNum
     ]
 in

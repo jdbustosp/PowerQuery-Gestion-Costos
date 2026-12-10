@@ -7,7 +7,7 @@ Cada consulta de esta carpeta se vincula en Excel mediante `FxGitHub("Oracle/<no
 | Consulta | Función |
 | --- | --- |
 | `BD_BASE` | Construye la base de costos con presupuesto, asegurado, consumido, comparativos, provisiones, adicionales, almacén, facturas y teóricos. Calcula la proyección con el asegurado y el saldo por adjudicar. |
-| `ORA_FUENTES` | Localiza los informes de Oracle Unifier y normaliza encabezados y números. |
+| `ORA_FUENTES` | Localiza los informes de Oracle Unifier (incluido el opcional ACTA DE DESCUENTO.xlsx) y normaliza encabezados y números. |
 | `ORA_ARBOL` | Reconstruye la jerarquía CBS y los paquetes de trabajo. Genera claves de actividad y nombres de insumos. |
 | `ORA_PPTO_BD` | Convierte el presupuesto inicial V1 en filas por insumo y actividad. |
 | `ORA_DESCARGAS_LIBRO` | Localiza y abre el libro de descargas del proyecto. |
@@ -20,6 +20,6 @@ Cada consulta de esta carpeta se vincula en Excel mediante `FxGitHub("Oracle/<no
 | `ORA_ASEGURADO` | Normaliza el reporte de asegurado por registro, proceso e insumo. |
 | `ORA_COMPRAS` | Adapta compras, otros costos asegurados y almacén. Conserva los signos de devoluciones y reintegros. |
 | `ORA_CONTRATOS` | Adapta contratos y actas a las columnas de control. |
-| `ORA_DESCUENTOS` | Identifica descuentos y los relaciona con su orden o contrato. |
+| `ORA_DESCUENTOS` | Descuentos (actas AD- del asegurado) llevados a su contrato u OC con el informe opcional ACTA DE DESCUENTO; sin el informe, queda el AD. |
 | `ORA_FACTURAS` | Normaliza facturas y recepciones por orden o contrato, con exclusión de cancelaciones, rechazos y duplicados. |
 | `ORA_BD` | Añade a `BD_BASE` las filas de V2 y los niveles CBS para entregar BD. |
