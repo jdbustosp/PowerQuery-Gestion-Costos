@@ -29,7 +29,16 @@ let
         if ParamCC = "" then CCFolders
         else
             let
-                Match = Table.SelectRows(CCFolders, each Text.Upper(Text.Trim([Name])) = Text.Upper(ParamCC))
+                Exacto = Table.SelectRows(CCFolders, each Text.Upper(Text.Trim([Name])) = Text.Upper(ParamCC)),
+                // Si el nombre no coincide exacto (p. ej. "343-BOSQUES DE X" vs "343-BOSQUE DE X"),
+                // se acepta la unica carpeta con el mismo codigo numerico antes del primer guion.
+                Codigo = (t as text) as text => Text.Trim(Text.BeforeDelimiter(Text.Trim(t), "-")),
+                CodCC = Codigo(ParamCC),
+                PorCodigo = if CodCC = "" or Text.Select(CodCC, {"0".."9"}) <> CodCC then #table({"Name"}, {})
+                    else Table.SelectRows(CCFolders, each Codigo([Name]) = CodCC),
+                Match = if Table.RowCount(Exacto) > 0 then Exacto
+                    else if Table.RowCount(PorCodigo) = 1 then PorCodigo
+                    else Exacto
             in
                 if Table.RowCount(Match) = 0 then
                     error Error.Record(
