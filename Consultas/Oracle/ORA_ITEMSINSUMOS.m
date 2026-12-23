@@ -3,6 +3,8 @@
 // actividad CBS (sin insumo ni paquete), asi que hay una fila por actividad:
 //   VT Proyectado = Asegurado Actual + Por Asegurar (proyeccion del constructor)
 //   VT Consumido  = Consumido
+//   VT Presupuesto actualizado = Presupuesto Actualizado (con los traslados entre actividades); lo usa la proyeccion de
+//     BD_BASE y no llega a la BD. Las actividades sin proyectado ni consumido las quita BD_BASE.
 // Actividad = fila del Cost Sheet cuyo ultimo segmento del CBS no esta en ceros, o que termina en ceros y no
 // tiene ningun CBS debajo (2026-12-22: 01-01-003-0-0-0). La suma da la fila Total del Cost Sheet.
 // 2026-12-22: una vez por centro de costos con informes (ORA_ARBOL[PorCC]) y se unen.
@@ -20,8 +22,8 @@ let
         else error Error.Record("Columna no encontrada", "CONTROL.xlsx: falta la columna '" & nombre & "'", "Columnas: " & Text.Combine(Cols, " | ")),
     Base = Table.FromColumns({
         List.Transform(Table.Column(Control, Cols{0}), Limpiar),
-        FnCol("Asegurado Actual"), FnCol("Por Asegurar"), FnCol("Consumido")},
-        {"CBS", "Asegurado", "PorAsegurar", "Consumido"}),
+        FnCol("Asegurado Actual"), FnCol("Por Asegurar"), FnCol("Consumido"), FnCol("Presupuesto Actualizado")},
+        {"CBS", "Asegurado", "PorAsegurar", "Consumido", "PptoActualizado"}),
     EsCero = (s as text) as logical => Text.Select(s, {"0"}) = s,
     // segmentos del CBS sin los ceros del final (siempre queda el primero)
     SegsUtiles = (c as text) as list =>
@@ -35,8 +37,10 @@ let
             (not EsCero(List.Last(s)) or not Record.HasFields(ConHijos, Text.Combine(SegsUtiles(c), "-"))),
     Hojas = Table.Group(Table.SelectRows(Base, each EsActividad([CBS])), {"CBS"}, {
         {"VT Proyectado", each List.Sum(List.Transform([Asegurado], (v) => v ?? 0)) + List.Sum(List.Transform([PorAsegurar], (v) => v ?? 0)), type number},
-        {"VT Consumido", each List.Sum(List.Transform([Consumido], (v) => v ?? 0)), type number}}),
-    ConValor = Table.SelectRows(Hojas, each [VT Proyectado] <> 0 or [VT Consumido] <> 0),
+        {"VT Consumido", each List.Sum(List.Transform([Consumido], (v) => v ?? 0)), type number},
+        {"VT Presupuesto actualizado", each List.Sum(List.Transform([PptoActualizado], (v) => v ?? 0)), type number}}),
+    // Salen TODAS las actividades, tambien las de presupuesto actualizado 0 (trasladado): BD_BASE necesita ese 0
+    ConValor = Hojas,
     Filas = Table.FromRecords(List.Transform(Table.ToRecords(ConValor), (r) => [
         #"Centro de Costos" = CC,
         #"Codigo ins" = null,
@@ -48,10 +52,11 @@ let
         #"Cantidad Proyectado" = null,
         #"VT Proyectado" = r[VT Proyectado],
         #"Cantidad Consumido" = null,
-        #"VT Consumido" = r[VT Consumido]]),
+        #"VT Consumido" = r[VT Consumido],
+        #"VT Presupuesto actualizado" = r[VT Presupuesto actualizado]]),
         type table [#"Centro de Costos" = text, #"Codigo ins" = text, Ins = text, #"Codigo act" = text, Actividad = text,
             Capitulo = text, Subcapitulo = text, #"Cantidad Proyectado" = number, #"VT Proyectado" = number,
-            #"Cantidad Consumido" = number, #"VT Consumido" = number])
+            #"Cantidad Consumido" = number, #"VT Consumido" = number, #"VT Presupuesto actualizado" = number])
 in
     Filas
 in

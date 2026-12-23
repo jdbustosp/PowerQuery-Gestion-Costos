@@ -324,143 +324,64 @@ let
     BaseConBanderas = Table.ExpandTableColumn(CruceConBase, "B", ColsBanderas),
     BaseConBanderasSafe = Table.ReplaceValue(BaseConBanderas, null, false, Replacer.ReplaceValue, ColsBanderas),
 
-    // REGLA SIMPLE (2026-09-02, definida por el usuario): la Proyeccion Colsubsidio es
-    // lo asegurado (contratos + ordenes de compra) mas el presupuesto de lo que FALTA
-    // por adjudicar. "Falta" = la actividad NO tiene nada asegurado todavia: si la
-    // actividad ya tiene contratos/OC (asegurado > 0), su fila POR ADJUDICAR proyecta 0
-    // (evita el doble conteo ppto + asegurado en items ya adjudicados). Sin escenarios:
-    // el "motor" de banderas quedo sin uso (M es perezoso, no se evalua) y puede
-    // retirarse en una limpieza futura.
-    AsegPorActividad = Table.Buffer(Table.Group(
-        Table.SelectRows(AddVUAseg, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"),
-        {"Centro de Costos", "Codigo act"},
-        {{"vtAsegAct", each List.Sum(List.Transform([VT Asegurada], each ToNumber0(_))), type number}})),
-    ConAsegActividad = Table.ExpandTableColumn(
-        Table.NestedJoin(AddVUAseg, {"Centro de Costos", "Codigo act"}, AsegPorActividad, {"Centro de Costos", "Codigo act"}, "__AA", JoinKind.LeftOuter),
-        "__AA", {"vtAsegAct"}),
-    // Comparativos YA contratados: su # OC / Contrato (tabla Det_CC, filas Tipo CC)
-    // tiene valor asegurado en SINCO (filas CONTRATO/COMPRAS con esa OC).
-    FnOCKey = (v as any) as text => let k = CleanOCKey(v) in if k = null then "" else k,
-    OCsAseguradas = List.Buffer(List.Distinct(List.Transform(
-        Table.SelectRows(AddVUAseg, each ([Tipo] = "CONTRATO" or [Tipo] = "COMPRAS") and ToNumber0([VT Asegurada]) <> 0)[#"# OC / Contrato"],
-        FnOCKey))),
-    ComparativosContratados = List.Buffer(List.Distinct(List.Transform(
-        Table.SelectRows(AddVUAseg, each [Tipo] = "CC" and List.Contains(OCsAseguradas, FnOCKey([#"# OC / Contrato"])) and FnOCKey([#"# OC / Contrato"]) <> "")[#"# CC - Comparativo"],
-        FnTextoODef))),
-    // PROYECTADO SINCO EN 0 (2026-10-05, regla del usuario): si el insumo tiene ppto > 0
-    // pero su proyectado en el seguimiento de SINCO (filas ITEMS, VT Proyectado) es 0,
-    // POR ADJUDICAR y ADJUDICADO proyectan 0. Llave CC|codigo act|insumo; si el insumo no
-    // esta en el seguimiento (ADJUDICADO con el nombre del archivo de descargas), se mira
-    // la actividad completa (CC|codigo act). Sin fila ITEMS no se aplica.
-    FnSumaPor = (tipo as text, valorCol as text, claveFn as function) as record =>
+    // PROYECCION COLSUBSIDIO (2026-12-23, decision del usuario; reemplaza las reglas del 2026-09-02, 18/11 y 02/12).
+    // No depende de descargas ni de comparativos: sirve igual con o sin ellos. Por centro y actividad CBS:
+    //   piso  = max(asegurado de contratos y OC, invertido)
+    //   saldo = max(0, presupuesto actualizado - piso); 0 si lo invertido ya llega a CierreInvertido del presupuesto
+    //   proyeccion = piso + saldo
+    // Presupuesto actualizado e invertido salen del Cost Sheet (ITEMSINSUMOS): el presupuesto ya trae los traslados entre
+    // actividades (el inicial cuenta dos veces lo trasladado), y el invertido es su Consumido (actas, recepciones, nomina),
+    // porque su columna Invertido suma anticipos sin amortizar y las recepciones por OC traen repetidos.
+    // Donde queda: CONTRATO/COMPRAS = su asegurado; el saldo se reparte entre las filas ADJUDICADO y POR ADJUDICAR de la
+    // actividad en proporcion a su valor; el invertido sobre el asegurado, y el saldo sin esas filas, van a la fila ITEMS.
+    // Actividad que no esta en el Cost Sheet: su presupuesto es el de sus filas ADJUDICADO y POR ADJUDICAR.
+    CierreInvertido = 0.95,
+    // Llave: centro + CBS de la columna Actividad sin los segmentos en cero del final (Codigo act trae a veces el paquete)
+    FnClaveProy = (centro as any, actividad as any) as nullable text =>
         let
-            filas = Table.SelectRows(AddVUAseg, each [Tipo] = tipo),
-            conClave = Table.SelectRows(Table.AddColumn(filas, "__K", each claveFn(_), type text), each [__K] <> null),
-            grupos = Table.Group(conClave, {"__K"}, {{"__S", each List.Sum(List.Transform(Table.Column(_, valorCol), ToNumber0)), type number}})
-        in Record.FromList(grupos[__S], grupos[__K]),
-    FnClaveAct = (r as record) as nullable text =>
-        if r[Codigo act] = "" then null else r[Centro de Costos] & "|" & r[Codigo act],
-    ProjSincoIns = FnSumaPor("ITEMS", "VT Proyectado", FnClaveIns),
-    ProjSincoAct = FnSumaPor("ITEMS", "VT Proyectado", FnClaveAct),
-    PptoIns = FnSumaPor("PPTO", "VT Presupuesto", FnClaveIns),
-    PptoAct = FnSumaPor("PPTO", "VT Presupuesto", FnClaveAct),
-    FnSincoEnCero = (r as record) as logical =>
+            a = Text.Trim(Text.Upper(Text.From(actividad ?? ""))),
+            segs = Text.Split(Text.BeforeDelimiter(a & " ", " "), "-"),
+            utiles = List.Reverse(List.Skip(List.Reverse(List.Skip(segs, 1)), (x) => x <> "" and Text.Select(x, {"0"}) = x))
+        in if a = "" then null
+           else Text.Upper(Text.Trim(Text.From(centro ?? ""))) & "|" & Text.Combine({segs{0}} & utiles, "-"),
+    BaseProy = Table.Buffer(Table.AddColumn(AddVUAseg, "__KP", each FnClaveProy([Centro de Costos], [Actividad]), type nullable text)),
+    FnMapaProy = (t as table, valorCol as text) as record =>
+        let g = Table.Group(Table.SelectRows(t, each [__KP] <> null), {"__KP"},
+                {{"__S", each List.Sum(List.Transform(Table.Column(_, valorCol), ToNumber0)), type number}})
+        in Record.FromList(g[__S], g[__KP]),
+    ItemsProy = Table.Buffer(Table.AddColumn(T_Items_Raw, "__KP", each FnClaveProy([Centro de Costos], [Actividad]), type nullable text)),
+    PptoActualProy = FnMapaProy(ItemsProy, "VT Presupuesto actualizado"),
+    InvertidoProy = FnMapaProy(ItemsProy, "VT Consumido"),
+    AsegProy = FnMapaProy(Table.SelectRows(BaseProy, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"), "VT Asegurada"),
+    PesoProy = FnMapaProy(Table.SelectRows(BaseProy, each [Tipo] = "ADJUDICADO" or [Tipo] = "POR ADJUDICAR"), "Valor Total ppto (CC)"),
+    FilasItemsProy = let g = Table.Group(Table.SelectRows(BaseProy, each [Tipo] = "ITEMS" and [__KP] <> null), {"__KP"},
+            {{"__N", Table.RowCount, Int64.Type}}) in Record.FromList(g[__N], g[__KP]),
+    // por actividad: factor de las filas de presupuesto y valor de la fila ITEMS
+    ClavesProy = List.Distinct(Record.FieldNames(PptoActualProy) & Record.FieldNames(PesoProy)),
+    ReglaProy = Record.FromList(List.Transform(ClavesProy, (k) =>
         let
-            kI = FnClaveIns(r), kA = FnClaveAct(r),
-            usarIns = kI <> null and Record.HasFields(ProjSincoIns, kI),
-            ppto = if usarIns then FnBuscar(PptoIns, kI) else FnBuscar(PptoAct, kA),
-            proj = if usarIns then FnBuscar(ProjSincoIns, kI) else FnBuscar(ProjSincoAct, kA)
-        in proj <> null and ppto <> null and ppto > 0 and Number.Abs(proj) < 1,
-    // ORACLE: regla del usuario para Oracle = TODO el asegurado + saldo real POR ADJUDICAR (DISPONIBLE ya
-    // descuenta lo descargado; un contrato parcial no elimina el saldo).
-    // 2026-11-18 (regla del usuario): se descargan etapas completas antes de contratarlas, asi que
-    //  - ADJUDICADO proyecta el saldo de su comparativo = max(0, descargado - asegurado de las OC/contratos
-    //    del comparativo), repartido entre sus filas en proporcion a su valor.
-    //  - En una actividad SIN descargas, POR ADJUDICAR proyecta max(0, por adjudicar - asegurado de la
-    //    actividad), repartido igual (evita sumar dos veces lo contratado sin comparativo).
-    // Se aplica aqui (no al final) para que los adicionales y las columnas que salen despues la usen.
-    FnClaveCompP = (r as record) as text => FnTextoODef(r[#"# CC - Comparativo"]),
-    FilasAdj = Table.SelectRows(AddVUAseg, each [Tipo] = "ADJUDICADO"),
-    DescPorComp = Table.Group(Table.AddColumn(FilasAdj, "__C", FnClaveCompP, type text), {"__C"},
-        {{"__D", each List.Sum(List.Transform([#"Valor Total ppto (CC)"], ToNumber0)), type number}}),
-    AsegPorOC = Table.Group(Table.AddColumn(Table.SelectRows(AddVUAseg, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"),
-            "__O", each FnOCKey([#"# OC / Contrato"]), type text), {"__O"},
-        {{"__A", each List.Sum(List.Transform([VT Asegurada], ToNumber0)), type number}}),
-    MapaAsegOC = Record.FromList(AsegPorOC[__A], AsegPorOC[__O]),
-    OCsDeComp = Table.Group(Table.Distinct(Table.SelectColumns(Table.AddColumn(Table.AddColumn(
-            Table.SelectRows(AddVUAseg, each [Tipo] = "CC"), "__C", FnClaveCompP, type text),
-            "__O", each FnOCKey([#"# OC / Contrato"]), type text), {"__C", "__O"})), {"__C"},
-        {{"__A", each List.Sum(List.Transform(List.Select([__O], each _ <> ""), (o) => ToNumber0(Record.FieldOrDefault(MapaAsegOC, o, 0)))), type number}}),
-    MapaAsegComp = Record.FromList(OCsDeComp[__A], OCsDeComp[__C]),
-    MapaFactorComp = Record.FromList(
-        List.Transform(Table.ToRecords(DescPorComp), (r) =>
-            if r[__D] <= 0 then 0 else List.Max({0, r[__D] - ToNumber0(Record.FieldOrDefault(MapaAsegComp, r[__C], 0))}) / r[__D]),
-        DescPorComp[__C]),
-    ActConDescarga = List.Buffer(List.Distinct(List.RemoveNulls(List.Transform(Table.ToRecords(FilasAdj), FnClaveAct)))),
-    // REGLA A (2026-12-02, decision del usuario: igual a SINCO, reemplaza la del 18/11 para estos insumos): insumo con
-    // asegurado propio (contrato/OC) que no tiene filas CC ni ADJUDICADO (nunca paso por comparativo ni descarga)
-    // proyecta max(ppto, asegurado): sus filas POR ADJUDICAR llevan max(0, ppto - asegurado del insumo), repartido
-    // en proporcion a su valor. ppto = filas PPTO (presupuesto inicial = V2 desde 2026-12-02).
-    // Llave del insumo: CC|codigo act|nombre sin codigo de articulo ni unidad (el Ins de BD_BASE trae o no el codigo).
-    FnClaveInsA = (r as record) as nullable text =>
-        let n = FnClaveMaestro(FnSinUM(FnSinCodigoArt(r[Ins])))
-        in if n = "" or r[Codigo act] = null or r[Codigo act] = "" then null else r[Centro de Costos] & "|" & r[Codigo act] & "|" & n,
-    InsConCompA = let l = List.Distinct(List.RemoveNulls(List.Transform(
-            Table.ToRecords(Table.SelectRows(AddVUAseg, each [Tipo] = "CC" or [Tipo] = "ADJUDICADO")), FnClaveInsA)))
-        in Record.FromList(List.Repeat({true}, List.Count(l)), l),
-    AsegInsA = FnSumaPor("CONTRATO", "VT Asegurada", FnClaveInsA),
-    AsegInsA2 = FnSumaPor("COMPRAS", "VT Asegurada", FnClaveInsA),
-    FnAsegInsA = (k as nullable text) as number => ToNumber0(FnBuscar(AsegInsA, k)) + ToNumber0(FnBuscar(AsegInsA2, k)),
-    PptoInsA = FnSumaPor("PPTO", "VT Presupuesto", FnClaveInsA),
-    PorAdjInsA = FnSumaPor("POR ADJUDICAR", "Valor Total ppto (CC)", FnClaveInsA),
-    FnEsReglaA = (k as nullable text) as logical =>
-        k <> null and FnAsegInsA(k) > 0 and not Record.HasFields(InsConCompA, k) and ToNumber0(FnBuscar(PorAdjInsA, k)) > 0,
-    // Lo que la regla A ya cubre no cuenta en la regla del 18/11 de su actividad (ni su por adjudicar ni su asegurado)
-    ClavesReglaA = List.Buffer(List.Select(Record.FieldNames(PorAdjInsA), FnEsReglaA)),
-    FnActDeClave = (k as text) as text => Text.BeforeDelimiter(k, "|", {0, RelativePosition.FromEnd}),
-    ReglaAPorAct = let t = Table.FromRecords(List.Transform(ClavesReglaA, (k) =>
-                [A = FnActDeClave(k), PA = ToNumber0(FnBuscar(PorAdjInsA, k)), AS = FnAsegInsA(k)]), type table [A = text, PA = number, AS = number]),
-            g = Table.Group(t, {"A"}, {{"R", each [PA = List.Sum([PA]), AS = List.Sum([AS])], type record}})
-        in Record.FromList(g[R], g[A]),
-    FnProyReglaA = (r as record) as nullable number =>
-        let k = FnClaveInsA(r)
-        in if not FnEsReglaA(k) then null
-           else let p = ToNumber0(FnBuscar(PptoInsA, k)), a = FnAsegInsA(k), tot = ToNumber0(FnBuscar(PorAdjInsA, k))
-                in if tot = 0 then 0 else List.Max({0, p - a}) * ToNumber0(r[#"Valor Total ppto (CC)"]) / tot,
-    PorAdjAct = FnSumaPor("POR ADJUDICAR", "Valor Total ppto (CC)", FnClaveAct),
-    FnFactorPorAdj = (r as record) as number =>
-        let
-            k = FnClaveAct(r),
-            ra = if k = null then null else FnBuscar(ReglaAPorAct, k),
-            pa = if k = null then null else ToNumber0(FnBuscar(PorAdjAct, k)) - (if ra = null then 0 else ra[PA]),
-            aseg = ToNumber0(r[vtAsegAct]) - (if ra = null then 0 else ra[AS])
-        in if k = null or List.Contains(ActConDescarga, k) or pa = null or pa <= 0 then 1
-           else List.Max({0, pa - aseg}) / pa,
-    AplicarProyeccion = Table.AddColumn(ConAsegActividad, "VT Proyectado Colsubsidio", each
+            peso = ToNumber0(FnBuscar(PesoProy, k)),
+            aseg = ToNumber0(FnBuscar(AsegProy, k)),
+            inv = ToNumber0(FnBuscar(InvertidoProy, k)),
+            ppto = if Record.HasFields(PptoActualProy, k) then ToNumber0(Record.Field(PptoActualProy, k)) else peso,
+            piso = List.Max({aseg, inv}),
+            saldo = if ppto > 0 and inv / ppto >= CierreInvertido then 0 else List.Max({0, ppto - piso}),
+            enPpto = peso > 0
+        in [Factor = if enPpto then saldo / peso else 0,
+            Items = ((piso - aseg) + (if enPpto then 0 else saldo)) / List.Max({1, ToNumber0(FnBuscar(FilasItemsProy, k))})]), ClavesProy),
+    ProyeccionPorFila = Table.AddColumn(BaseProy, "VT Proyectado Colsubsidio", each
         if [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS" then (if ToNumber0([VT Asegurada]) <> 0 then [VT Asegurada] else null)
-        else if [Tipo] = "POR ADJUDICAR" then
-            (let ra = FnProyReglaA(_) in if ra <> null then ra else ToNumber0([#"Valor Total ppto (CC)"]) * FnFactorPorAdj(_))
-        else if [Tipo] = "ADJUDICADO" then
-            ToNumber0([#"Valor Total ppto (CC)"]) * ToNumber0(Record.FieldOrDefault(MapaFactorComp, FnClaveCompP(_), 0))
+        else if [Tipo] = "ADJUDICADO" or [Tipo] = "POR ADJUDICAR" then
+            (let g = FnBuscar(ReglaProy, [__KP]) in ToNumber0([#"Valor Total ppto (CC)"]) * (if g = null then 1 else g[Factor]))
+        else if [Tipo] = "ITEMS" then
+            (let g = FnBuscar(ReglaProy, [__KP]) in if g = null or Number.Abs(g[Items]) < 1 then null else g[Items])
         else null,
     type number),
-    AplicarProyeccionTurpial = Table.AddColumn(ConAsegActividad, "VT Proyectado Colsubsidio", each
-        if [Tipo] = "POR ADJUDICAR" then (if ToNumber0([vtAsegAct]) > 0 or FnSincoEnCero(_) then 0 else [#"Valor Total ppto (CC)"])
-        // ADJUDICADO = descargado. Proyecta su valor SOLO mientras el comparativo no
-        // tenga contrato/OC en SINCO (ej. pintura: comparativo aprobado, contrato sin
-        // montar). Si el comparativo ya esta contratado, lo que no quedo en el contrato
-        // no se va a gastar: proyecta 0 (regla del usuario: asegurado + por adjudicar).
-        // Tambien 0 si la actividad ya tiene asegurado por otro contrato.
-        else if [Tipo] = "ADJUDICADO" then
-            (if List.Contains(ComparativosContratados, FnTextoODef([#"# CC - Comparativo"])) then 0
-             else if ToNumber0([vtAsegAct]) > 0 then 0
-             else if FnSincoEnCero(_) then 0
-             else [#"Valor Total ppto (CC)"])
-        else if [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS" then (if [VT Asegurada] <> 0 then [VT Asegurada] else null)
-        else null,
-    type number),
+    // ITEMSINSUMOS trae todas las actividades del Cost Sheet: la fila sin proyectado, consumido ni saldo se quita
+    AplicarProyeccion = Table.SelectRows(ProyeccionPorFila, each [Tipo] <> "ITEMS" or [VT Proyectado Colsubsidio] <> null
+        or ToNumber0([VT Proyectado]) <> 0 or ToNumber0([VT Consumido]) <> 0),
 
-    FinalClean = Table.RemoveColumns(AplicarProyeccion, ColsBanderas & {"vtAsegAct"}, MissingField.Ignore),
+    FinalClean = Table.RemoveColumns(AplicarProyeccion, ColsBanderas & {"__KP"}, MissingField.Ignore),
     FinalSinErrores = Table.ReplaceErrorValues(FinalClean, List.Transform(Table.ColumnNames(FinalClean), each {_, null})),
 
     // Campo para tablas dinamicas: relaciona No_Prov solo por OC normalizada.
