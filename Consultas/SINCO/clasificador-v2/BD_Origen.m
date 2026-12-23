@@ -465,14 +465,6 @@ let
     BaseConBanderas = Table.ExpandTableColumn(CruceConBase, "B", ColsBanderas),
     BaseConBanderasSafe = Table.ReplaceValue(BaseConBanderas, null, false, Replacer.ReplaceValue, ColsBanderas),
 
-    AsegPorActividad = Table.Buffer(Table.Group(
-        Table.SelectRows(AddVUAsegN, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"),
-        {"Centro de Costos", "Codigo act"},
-        {{"vtAsegAct", each List.Sum(List.Transform([VT Asegurada], each ToNumber0(_))), type number}})),
-    ConAsegActividad = Table.ExpandTableColumn(
-        Table.NestedJoin(AddVUAseg, {"Centro de Costos", "Codigo act"}, AsegPorActividad, {"Centro de Costos", "Codigo act"}, "__AA", JoinKind.LeftOuter),
-        "__AA", {"vtAsegAct"}),
-
     // Conjunto (registro) para buscar en O(1) en vez de recorrer la lista en cada fila (List.Contains).
     FnConjunto = (l as list) as record => let d = List.Distinct(List.Select(l, each _ is text)) in Record.FromList(List.Repeat({true}, List.Count(d)), d),
     FnEnConjunto = (s as record, v as any) as logical => v is text and Record.HasFields(s, v),
@@ -548,16 +540,24 @@ let
     // proyecta nada mas; Abierto y visible -> proyecta el saldo (aprobado - asegurado - suelto) segun el ppto.
     PC = F_Globales[FnPorContratar](AddVUAseg),
     PCFamilia = PC[Familia],
-    PCPorFam = let x = Table.ExpandListColumn(Table.SelectColumns(PC[Grupos], {"__G", "Familias", "Valor", "Contratado", "Estado", "Mostrar"}), "Familias")
+    PCPorFam = let x = Table.ExpandListColumn(Table.SelectColumns(PC[Grupos], {"__G", "Familias", "Aprobado", "PptoAdj", "Valor", "Contratado", "Estado", "Mostrar"}), "Familias")
         in Record.FromList(Table.ToRecords(x), x[Familias]),
-    // Solo aplica en los libros que tienen la tabla POR_CONTRATAR en Comparativos (2026-11-23: Pamplona y Turpial)
+    // El saldo de cada cuadro se calcula en todos los libros; la tabla POR_CONTRATAR solo aporta los Cerrados y POR CLASIFICAR (2026-12-22)
     PCActivo = (try Table.RowCount(Excel.CurrentWorkbook(){[Name = "POR_CONTRATAR"]}[Content]) otherwise null) <> null,
     FnPCDe = (r as record) as nullable record =>
-        if not PCActivo then null else
         let f = PCFamilia(r[Centro de Costos], r[#"# CC - Comparativo"]) in if f = null then null else Record.FieldOrDefault(PCPorFam, f, null),
+    // Peso para repartir el saldo de un cuadro: ppto de la fila por la parte de la actividad que SINCO aun proyecta
+    // (SINCO - asegurado); asi el saldo no cae en actividades ya contratadas (2026-12-22)
+    PptoAdjAct = FnSumaActividad(Table.SelectRows(AddVUAsegN, each [Tipo] = "ADJUDICADO"), each List.Max({0, ToNumber0([#"Valor Total ppto (CC)"])})),
+    FnPesoSaldo = (r as record) as number =>
+        let p = List.Max({0, ToNumber0(r[#"Valor Total ppto (CC)"])}), k = FnClaveAct(r),
+            s0 = if k = null then null else FnBuscar(ProjSincoAct, k), s1 = if s0 = null then (if k = null then null else FnBuscar(PptoAct, k)) else s0,
+            tot = if k = null then 0 else ToNumber0(FnBuscar(PptoAdjAct, k))
+        in if s1 = null or tot <= 0 then p
+           else p * List.Min({1, List.Max({0, s1 - ToNumber0(FnBuscar(AsegAct, k))}) / tot}),
     PptoAdjPorGrupo = let t = Table.SelectRows(Table.AddColumn(Table.SelectRows(AddVUAsegN, each [Tipo] = "ADJUDICADO"), "__G",
                 each let g = FnPCDe(_) in if g = null then null else g[__G], type text), each [__G] <> null),
-            g = Table.Group(t, {"__G"}, {{"__S", each List.Sum(List.Transform([#"Valor Total ppto (CC)"], ToNumber0)), type number}})
+            g = Table.Group(t, {"__G"}, {{"__S", each List.Sum(List.Transform(Table.ToRecords(_), FnPesoSaldo)), type number}})
         in Record.FromList(g[__S], g[__G]),
     FnProyPorContratar = (r as record) as nullable number =>
         let g = FnPCDe(r) in
@@ -567,47 +567,78 @@ let
         // proyectarlo, ponerlo Cerrado
         else if g[Mostrar] then
             (let tot = ToNumber0(Record.FieldOrDefault(PptoAdjPorGrupo, g[__G], 0))
-             in if tot = 0 then 0 else g[Valor] * ToNumber0(r[#"Valor Total ppto (CC)"]) / tot)
+             in if tot = 0 then 0 else g[Valor] * FnPesoSaldo(r) / tot)
         else null,
-    // Regla A (2026-11-23): insumo con asegurado que nunca paso por comparativo ni descarga (nomina, vigilancia,
-    // aportes...) proyecta max(ppto, asegurado): su POR ADJUDICAR lleva el saldo ppto - asegurado. Si el insumo
-    // tiene filas CC o ADJUDICADO (comparativo o descarga aplicada) sigue las reglas de su comparativo.
-    InsConComparativo = FnConjunto(List.Select(List.Transform(Table.ToRecords(
-        Table.SelectRows(AddVUAsegN, each [Tipo] = "CC" or [Tipo] = "ADJUDICADO")), FnClaveIns), each _ <> null)),
-    AsegIns = let t = Table.SelectRows(Table.AddColumn(Table.SelectRows(AddVUAsegN, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"),
-                "__K", each FnClaveIns(_), type text), each [__K] <> null),
-            g = Table.Group(t, {"__K"}, {{"__S", each List.Sum(List.Transform([VT Asegurada], ToNumber0)), type number}})
-        in Record.FromList(g[__S], g[__K]),
-    PorAdjIns = FnSumaPor("POR ADJUDICAR", "Valor Total ppto (CC)", FnClaveIns),
-    // Por ahora solo en estos proyectos (pedido de Juan 2026-11-23)
-    ReglaAActiva = let p = try Text.Upper(Text.Trim(ProyectoActual)) otherwise ""
-        in List.AnyTrue(List.Transform({"PAMPLONA 1", "TURPIAL", "GUAYACAN", "VERDE ESPERANZA"}, each Text.Contains(p, _))),
-    FnReglaA = (r as record) as nullable number =>
-        let k = FnClaveIns(r), a = ToNumber0(FnBuscar(AsegIns, k))
-        in if not ReglaAActiva or k = null or a <= 0 or FnEnConjunto(InsConComparativo, k) then null
-           else let p = ToNumber0(FnBuscar(PptoIns, k)), tot = ToNumber0(FnBuscar(PorAdjIns, k))
-                in if tot = 0 then 0 else List.Max({0, p - a}) * ToNumber0(r[#"Valor Total ppto (CC)"]) / tot,
-    // Rendimiento (2026-11-25): cada regla se evalua una sola vez por fila (antes FnReglaA y FnProyPorContratar dos veces).
-    AplicarProyeccion = Table.AddColumn(ConAsegActividad, "VT Proyectado Colsubsidio", (r) =>
+    // PROYECCION POR ACTIVIDAD (2026-12-22). Reemplaza la Regla A (por insumo) y el "con compras -> 0" de lo no contratado.
+    // Proyeccion = asegurado + saldo de los cuadros aprobados + hueco, donde
+    //   saldo = hasta lo que SINCO aun proyecta (SINCO - asegurado): si SINCO ya se ajusto a lo contratado no queda saldo
+    //   hueco = min(SINCO - asegurado - saldo, abierto + exceso), minimo 0
+    //   abierto = ppto POR ADJUDICAR + lo descargado sin aprobar (o aprobado por menos del 80 % y con saldo Abierto)
+    //   exceso  = lo que SINCO proyecta por encima del ppto; no aplica si lo unico pendiente son cuadros en Cerrado
+    // Un cuadro aprobado y contratado no reabre su ahorro. SINCO en 0 y sin saldo de cuadro -> 0.
+    // El abierto queda en las filas POR ADJUDICAR/ADJUDICADO y el exceso en las ITEMS de la misma actividad.
+    FnSaldoCuadro = (r as record) as number =>
+        let pc = FnProyPorContratar(r) in
+        if pc <> null then pc
+        else if FnBuscar(FactorAprobado, r[#"# CC - Comparativo"]) = null or FnSincoEnCero(r) then 0
+        else FnProyAprobado(r),
+    FnGrupoPC = (r as record) as nullable record =>
+        let f = PCFamilia(r[Centro de Costos], r[#"# CC - Comparativo"]) in if f = null then null else Record.FieldOrDefault(PCPorFam, f, null),
+    FnCuadroCerrado = (r as record) as logical => let g = FnGrupoPC(r) in g <> null and g[Estado] = "Cerrado",
+    FnAbierto = (r as record) as number =>
+        let p = List.Max({0, ToNumber0(r[#"Valor Total ppto (CC)"])}) in
+        if r[Tipo] = "POR ADJUDICAR" then p
+        else
+            let g = FnGrupoPC(r),
+                abierto = g = null or (g[Estado] <> "Cerrado" and g[Aprobado] < 0.8 * ToNumber0(g[PptoAdj]))
+            in if abierto then List.Max({0, p - r[__Sal]}) else 0,
+    EsPorComprar = (t as any) as logical => t = "POR ADJUDICAR" or t = "ADJUDICADO",
+    ConSaldo = Table.Buffer(Table.AddColumn(Table.AddColumn(AddVUAseg,
+        "__Sal", each if [Tipo] = "ADJUDICADO" then FnSaldoCuadro(_) else if [Tipo] = "POR ADJUDICAR" then 0 else null, type number),
+        "__Abi", each if EsPorComprar([Tipo]) then FnAbierto(_) else null, type number)),
+    FilasPorComprar = Table.Buffer(Table.SelectRows(ConSaldo, each EsPorComprar([Tipo]))),
+    SaldoAct = FnSumaActividad(FilasPorComprar, each [__Sal]),
+    AbiertoAct = FnSumaActividad(FilasPorComprar, each [__Abi]),
+    CerradoAct = FnConjunto(List.Transform(Table.ToRecords(Table.SelectRows(FilasPorComprar,
+        each [Tipo] = "ADJUDICADO" and FnCuadroCerrado(_))), FnClaveAct)),
+    AsegAct = FnSumaActividad(Table.SelectRows(AddVUAsegN, each [Tipo] = "CONTRATO" or [Tipo] = "COMPRAS"), each ToNumber0([VT Asegurada])),
+    ItemsPosAct = FnSumaActividad(Table.SelectRows(AddVUAsegN, each [Tipo] = "ITEMS"), each List.Max({0, ToNumber0([VT Proyectado])})),
+    // Por actividad: parte del saldo (FSal) y del abierto que se proyecta (FAbi) y exceso por peso de ITEMS (FExc)
+    RepartoAct = let
+            claves = List.Distinct(Record.FieldNames(ProjSincoAct) & Record.FieldNames(PptoAct) & Record.FieldNames(AbiertoAct)),
+            calc = (k as text) as record =>
+                let ppto = ToNumber0(FnBuscar(PptoAct, k)), s0 = FnBuscar(ProjSincoAct, k), sinco = if s0 = null then ppto else s0,
+                    abi = ToNumber0(FnBuscar(AbiertoAct, k)), pos = ToNumber0(FnBuscar(ItemsPosAct, k)),
+                    resta = List.Max({0, sinco - ToNumber0(FnBuscar(AsegAct, k))}), sal = ToNumber0(FnBuscar(SaldoAct, k)),
+                    libre = resta - sal,
+                    exceso = if abi <= 0 and FnEnConjunto(CerradoAct, k) then 0 else List.Max({0, sinco - ppto}),
+                    hueco = if libre < 1 then 0 else List.Min({libre, abi + exceso}), enAbi = List.Min({hueco, abi})
+                in [FSal = if sal <= 0 then 0 else List.Min({1, resta / sal}), FAbi = if abi <= 0 then 0 else enAbi / abi, FExc = if pos <= 0 then 0 else (hueco - enAbi) / pos]
+        in Record.FromList(List.Transform(claves, calc), claves),
+    FnFactorAct = (r as record, campo as text, siNulo as number) as number =>
+        let k = FnClaveAct(r), x = if k = null then null else FnBuscar(RepartoAct, k)
+        in if x = null then siNulo else Record.Field(x, campo),
+    // Capitulo de urbanismo sin ppto ni proyeccion en SINCO = obra de otro proyecto cargada aqui: no suma a la proyeccion
+    // (lo asegurado se sigue viendo en su columna).
+    FnClaveCap = (r as record) as text => Text.From(r[Centro de Costos]) & "|" & (if r[Capitulo] = null then "" else Text.Upper(Text.Trim(Text.From(r[Capitulo])))),
+    CapitulosAjenos = let
+            t = Table.SelectRows(Table.AddColumn(Table.SelectRows(ConSaldo, each [Tipo] = "PPTO" or [Tipo] = "ITEMS"),
+                "__K", each FnClaveCap(_), type text), each Text.Contains(Text.AfterDelimiter([__K], "|"), "URBANISMO")),
+            g = Table.Group(t, {"__K"}, {{"__S", each List.Sum(List.Transform([VT Presupuesto], (x) => Number.Abs(ToNumber0(x))))
+                + List.Sum(List.Transform([VT Proyectado], (x) => Number.Abs(ToNumber0(x)))), type number}})
+        in FnConjunto(Table.SelectRows(g, each [__S] < 1000)[__K]),
+
+    AplicarProyeccion = Table.AddColumn(ConSaldo, "VT Proyectado Colsubsidio", (r) =>
         let t = r[Tipo] in
-        if t = "POR ADJUDICAR" then
-            let ra = FnReglaA(r) in
-            if ra <> null then (if FnSincoEnCero(r) then 0 else ra)
-            else (if ToNumber0(r[vtAsegAct]) > 0 or FnSincoEnCero(r) then 0 else r[#"Valor Total ppto (CC)"])
-        else if t = "ADJUDICADO" then
-            let pc = FnProyPorContratar(r) in
-            if pc <> null then pc
-            else if FnBuscar(FactorAprobado, r[#"# CC - Comparativo"]) <> null then
-                (if FnSincoEnCero(r) then 0 else FnProyAprobado(r))
-            else if FnEnConjunto(SetComparativosContratados, FnTextoODef(r[#"# CC - Comparativo"])) then 0
-            else if ToNumber0(r[vtAsegAct]) > 0 then 0
-            else if FnSincoEnCero(r) then 0
-            else r[#"Valor Total ppto (CC)"]
-        else if t = "CONTRATO" or t = "COMPRAS" then (if r[#"VT Asegurada"] <> 0 then r[#"VT Asegurada"] else null)
+        if EsPorComprar(t) then r[__Sal] * FnFactorAct(r, "FSal", 1) + r[__Abi] * FnFactorAct(r, "FAbi", 1)
+        else if t = "ITEMS" then
+            let v = List.Max({0, ToNumber0(r[VT Proyectado])}) * FnFactorAct(r, "FExc", 0) in if v = 0 then null else v
+        else if t = "CONTRATO" or t = "COMPRAS" then
+            (if r[#"VT Asegurada"] <> 0 and not FnEnConjunto(CapitulosAjenos, FnClaveCap(r)) then r[#"VT Asegurada"] else null)
         else null,
     type number),
 
-    FinalClean = Table.RemoveColumns(AplicarProyeccion, ColsBanderas & {"vtAsegAct"}, MissingField.Ignore),
+    FinalClean = Table.RemoveColumns(AplicarProyeccion, ColsBanderas & {"__Sal", "__Abi"}, MissingField.Ignore),
     FinalSinErrores = Table.ReplaceErrorValues(FinalClean, List.Transform(Table.ColumnNames(FinalClean), each {_, null})),
 
     CleanKeyText = (v as any) as nullable text =>

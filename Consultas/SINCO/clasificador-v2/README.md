@@ -1,6 +1,7 @@
 # Clasificador v2 (2026-12-01)
 
-Versión de las consultas que tienen incrustadas (no por `FxGitHub`) los libros con el catálogo de 5 columnas
+Versión de las consultas que leen con `FxGitHub("SINCO/clasificador-v2/<nombre>")` (desde 2026-12-23; antes
+iban incrustadas, así que un cambio aquí llega a todos esos libros al actualizar) los libros con el catálogo de 5 columnas
 (Centro de Costos, Codigo ins, Ins, Clasificador, Estado; regla manual = Estado `MANUAL`) y sin la tabla
 Clasificador. Se guarda aquí para no adelantar a los demás libros, que siguen leyendo `Consultas/SINCO/<nombre>.m`.
 
