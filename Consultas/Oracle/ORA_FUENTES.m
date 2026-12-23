@@ -2,7 +2,7 @@
 // Ruta: ORA_CONFIG[CarpetaReportes]/<ProyectoActual>/<Centro de Costos>/Actual
 // (mismo patron REST que SP_CarpetasCC / SP_Archivos_Proyecto de SINCO).
 // Devuelve un record perezoso: cada campo se evalua solo si una consulta lo usa.
-//   CentroCostos  nombre de la carpeta de CC (en Oracle hay una sola: el proyecto)
+//   CentroCostos  nombre de la carpeta de CC
 //   Archivos      listado de Actual (Name, ServerRelativeUrl, TimeLastModified, Length)
 //   PRESUPUESTOS  hoja cruda (sin encabezados): Seguimiento por paquete de trabajo
 //   CONTROL       Cost Sheet con encabezados (equivale al Seguimiento por items de SINCO)
@@ -10,7 +10,14 @@
 //   ALMACEN (ENTRADAS Y SALIDAS.xls) y FACTURACION (FACTURACION.xls): con encabezados
 //   ACTA_DESCUENTO (ACTA DE DESCUENTO.xlsx, registro de actas de descuento AD-): OPCIONAL; si no esta,
 //                 tabla vacia con sus columnas (el proyecto sigue con el AD como numero de contrato)
+//   FnReg         numero de registro unico en el proyecto (ver abajo)
 //   FnNum         numero desde texto en formato espanol o ingles ("3.845.646,84", "-")
+// Varios centros (2026-12-22): los campos anteriores son los del primer centro con informes; PorCC es la lista de
+// esos mismos records, uno por centro con informes. Una carpeta de centro sin archivos no cuenta (etapa que aun no
+// tiene informes); si tiene algunos y falta otro, la consulta que lo use falla nombrando el centro.
+//   Carpetas      todas las carpetas de centro, con o sin informes
+// OC- y CO- son numeros globales de Oracle, pero los demas registros (CM-, SP-, COS-, AD-, uxgrh-...) se numeran por
+// obra: con varias carpetas de centro FnReg les agrega la ultima palabra del centro (CM-10-ET1) para no mezclarlos.
 // Encabezados duplicados: Power Query los nombra Cantidad, Cantidad_2, Cantidad_3...
 let
     Proyecto = Text.Trim(Text.From(ProyectoActual)),
@@ -35,14 +42,24 @@ let
         Table.SelectRows(Listado, each not Text.StartsWith([Name], "~$")),
         {{"TimeLastModified", Order.Descending}})),
 
-    FnBinario = (nombre as text) as binary =>
+    // ---------- centros ----------
+    Varios = List.Count(CarpetasCC) > 1,
+    FnUltima = (cc as text) as text => Text.Upper(List.Last(Text.Split(Text.Trim(cc), " "))),
+    UltimasDistintas = List.IsDistinct(List.Transform(CarpetasCC, FnUltima)),
+    FnRegDe = (cc as text) as function => (reg as nullable text) as nullable text =>
+        if not Varios or reg = null or reg = "" or Text.StartsWith(Text.Upper(reg), "OC-") or Text.StartsWith(Text.Upper(reg), "CO-") then reg
+        else reg & "-" & (if UltimasDistintas then FnUltima(cc) else cc),
+    ConInformes = List.Select(CarpetasCC, (cc) => List.Contains(Archivos[Centro de Costos], cc)),
+    Centros = if not List.IsEmpty(ConInformes) then ConInformes else if not List.IsEmpty(CarpetasCC) then {CarpetasCC{0}} else {Proyecto},
+
+    FnBinarioDe = (Archivos as table, cc as text, nombre as text) as binary =>
         let
             f = Table.SelectRows(Archivos, each Text.Upper([Name]) = Text.Upper(nombre)),
             vistos = Text.Combine(List.Transform(Archivos[Name], Text.From), ", ")
         in
             if Table.RowCount(f) = 0 then
                 error Error.Record("Falta informe Oracle",
-                    "No se encontro " & nombre & " para ProyectoActual = """ & Proyecto & """ en " & BasePath & "/<Centro de Costos>/Actual",
+                    "No se encontro " & nombre & " para ProyectoActual = """ & Proyecto & """ en " & BasePath & "/" & cc & "/Actual",
                     "Archivos vistos: " & (if vistos = "" then "(ninguno)" else vistos))
             else Binary.Buffer(F_Globales[FnReadSPBinary](SiteUrl, f{0}[ServerRelativeUrl])),
 
@@ -82,12 +99,18 @@ let
                     else if coma then Text.Replace(t, ",", ".")
                     // solo puntos: varios = separador de miles en espanol ("3.845.646")
                     else if List.Count(Text.PositionOfAny(t, {"."}, Occurrence.All)) > 1 then Text.Replace(t, ".", "")
-                    else t
-            in if limpio = null then null else try Number.FromText(limpio, "en-US") otherwise null,
+                    else t,
+                // Unifier exporta a veces los numeros como texto, con los negativos entre parentesis: "( 13.962,23)"
+                original = Text.Trim(Text.From(v)),
+                signo = if Text.StartsWith(original, "(") and Text.EndsWith(original, ")") and not Text.Contains(t, "-") then -1 else 1
+            in if limpio = null then null else try signo * Number.FromText(limpio, "en-US") otherwise null,
 
-    Resultado = [
-        CentroCostos = if List.IsEmpty(CarpetasCC) then Proyecto else CarpetasCC{0},
-        Archivos = Archivos,
+    ArchivosTodos = Archivos,
+    FnCentro = (cc as text) as record => [
+        CentroCostos = cc,
+        Archivos = Table.SelectRows(ArchivosTodos, each [Centro de Costos] = cc),
+        FnBinario = (nombre as text) as binary => FnBinarioDe(Archivos, cc, nombre),
+        FnReg = FnRegDe(cc),
         PRESUPUESTOS = FnHoja(FnBinario("PRESUPUESTOS.xlsx"), false),
         CONTROL = FnConEncabezado(FnHoja(FnBinario("CONTROL.xlsx"), true), {"CBS Item"}, "CONTROL.xlsx"),
         ASEGURADO = FnConEncabezado(FnHoja(FnBinario("ASEGURADO.xls"), false), {"Registro", "Proceso"}, "ASEGURADO.xls"),
@@ -100,6 +123,8 @@ let
             then #table({"Record No.", "Status", "Razon Social", "No. Contrato", "Objeto", "Vr. Descuento"}, {})
             else FnConEncabezado(FnHoja(FnBinario("ACTA DE DESCUENTO.xlsx"), true), {"Record No.", "No. Contrato"}, "ACTA DE DESCUENTO.xlsx"),
         FnNum = FnNum
-    ]
+    ],
+    PorCC = List.Transform(Centros, FnCentro),
+    Resultado = PorCC{0} & [PorCC = PorCC, Carpetas = if List.IsEmpty(CarpetasCC) then {Proyecto} else CarpetasCC]
 in
     Resultado

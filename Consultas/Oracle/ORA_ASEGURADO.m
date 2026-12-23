@@ -2,9 +2,11 @@
 // Proceso: CONTRATO, ORDEN DE COMPRA, PRESUPUESTO, GESTION RECURSOS HUMANOS, CAJA MENOR,
 // SERVICIO PUBLICO, COSTOS DISTRIBUIBLES, DESCUENTOS, TRANSFERENCIA.
 // "V.r Unitrio" (asi viene) no se usa: el informe la trae rota; se usa V.r Total.
+// 2026-12-22: une todos los centros con informes; Registro va con ORA_FUENTES[FnReg] (unico en el proyecto).
 let
-    Fuentes = ORA_FUENTES,
-    Arbol = ORA_ARBOL,
+    FnCentro = (Arbol as record) as table =>
+let
+    Fuentes = Arbol[Fuentes],
     FnNum = Fuentes[FnNum],
     Limpiar = Arbol[Limpiar],
     T = Fuentes[ASEGURADO],
@@ -20,10 +22,13 @@ let
         if ColDescArt = null then List.Repeat({""}, Table.RowCount(T)) else List.Transform(Table.Column(T, ColDescArt), Limpiar),
         List.Transform(FnCol("U Medida"), Limpiar),
         List.Transform(FnCol("Proceso"), (v) => Text.Upper(Limpiar(v))),
-        List.Transform(FnCol("Registro"), Limpiar),
+        List.Transform(FnCol("Registro"), each Fuentes[FnReg](Limpiar(_))),
         List.Transform(FnCol("Cantidad"), FnNum),
         List.Transform(FnCol("V.r Total"), FnNum)
     }, {"Paquete", "CBS", "Articulo", "Desc Articulo", "UM", "Proceso", "Registro", "Cantidad", "VT"}),
-    Resultado = Table.Buffer(Table.SelectRows(Base, each [Proceso] <> "" and [Proceso] <> "PROCESO"))
+    Resultado = Table.AddColumn(Table.SelectRows(Base, each [Proceso] <> "" and [Proceso] <> "PROCESO"),
+        "Centro de Costos", each Fuentes[CentroCostos], type text)
 in
     Resultado
+in
+    Table.Buffer(Table.Combine(List.Transform(ORA_ARBOL[PorCC], FnCentro)))

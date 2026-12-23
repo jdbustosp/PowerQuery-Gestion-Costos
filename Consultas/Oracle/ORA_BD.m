@@ -5,6 +5,7 @@
 //  - Consumido por insumo = recepciones (VT Cortes) de las lineas de OC y contrato. La fila del Cost Sheet
 //    queda como (PROYECTADO COST SHEET) con su proyectado, y (AJUSTE COST SHEET) lleva la diferencia
 //    Cost Sheet - recepciones de cada actividad, para que el consumido total siga igual al Cost Sheet.
+//  - 2026-12-22: con varios centros, los niveles y la unidad de cada fila salen de los informes de su centro.
 //  - Niveles Nivel 1..N, N = nivel mas profundo del arbol (ORA_ARBOL[NombresNivel]).
 let
     Arbol = ORA_ARBOL,
@@ -76,22 +77,24 @@ let
     FormatearInsumos = (tabla as table) as table =>
         let
             Norm = (v as any) as text => if v = null then "" else Text.Upper(Text.Trim(Text.From(v))),
+            FnC = (cc as any) as text => if Arbol[Varios] then Norm(cc) & "|" else "",
             EsUnidad = (v as text) as logical => v <> "" and not List.Contains({"-", "N/A", "S/U", "SIN UM"}, v),
             DeAsegurado = Table.TransformColumns(
-                Table.SelectColumns(ORA_ASEGURADO, {"Articulo", "Registro", "UM"}),
+                Table.SelectColumns(ORA_ASEGURADO, {"Centro de Costos", "Articulo", "Registro", "UM"}),
                 {{"Articulo", Norm, type text}, {"Registro", Norm, type text}, {"UM", Norm, type text}}),
             DePpto = Table.TransformColumns(
-                Table.SelectColumns(Arbol[Insumos], {"Articulo", "UM"}),
+                Table.SelectColumns(Arbol[Insumos], {"Centro de Costos", "Articulo", "UM"}),
                 {{"Articulo", Norm, type text}, {"UM", Norm, type text}}),
             Validar = (t as table) as table => Table.SelectRows(t, each [Articulo] <> "" and EsUnidad([UM])),
-            PorRegistro = Table.AddColumn(Validar(DeAsegurado), "Clave", each [Registro] & "|" & [Articulo], type text),
+            PorRegistro = Table.AddColumn(Validar(DeAsegurado), "Clave", each FnC([Centro de Costos]) & [Registro] & "|" & [Articulo], type text),
             MapaUnico = (t as table, clave as text) as record =>
                 let
                     g = Table.Group(t, {clave}, {{"Unidades", each List.Distinct([UM]), type list}}),
                     u = Table.SelectRows(g, each List.Count([Unidades]) = 1)
                 in Record.FromList(List.Transform(u[Unidades], each _{0}), Table.Column(u, clave)),
             MapaRegistro = MapaUnico(PorRegistro, "Clave"),
-            MapaArticulo = MapaUnico(Table.Combine({Validar(DeAsegurado), Validar(DePpto)}), "Articulo"),
+            MapaArticulo = MapaUnico(Table.AddColumn(Table.Combine({Validar(DeAsegurado), Validar(DePpto)}),
+                "ClaveArt", each FnC([Centro de Costos]) & [Articulo], type text), "ClaveArt"),
             Complementos = Record.FieldOrDefault(ORA_CONFIG, "UnidadesComplementarias", []),
             Unidades = List.Buffer(List.Distinct(List.Combine({DeAsegurado[UM], DePpto[UM], Record.FieldValues(Complementos), {"SIN UM"}}))),
             ConNombre = Table.AddColumn(tabla, "__InsUM", each
@@ -101,8 +104,8 @@ let
                     sufijo = if Text.EndsWith(nombre, ")") then
                         (try Norm(Text.BeforeDelimiter(Text.AfterDelimiter(nombre, "(", {0, RelativePosition.FromEnd}), ")")) otherwise "")
                         else "",
-                    unidad = Record.FieldOrDefault(MapaRegistro, Norm([#"# OC / Contrato"]) & "|" & codigo, null)
-                        ?? Record.FieldOrDefault(MapaArticulo, codigo, null)
+                    unidad = Record.FieldOrDefault(MapaRegistro, FnC([Centro de Costos]) & Norm([#"# OC / Contrato"]) & "|" & codigo, null)
+                        ?? Record.FieldOrDefault(MapaArticulo, FnC([Centro de Costos]) & codigo, null)
                         ?? Record.FieldOrDefault(Complementos, codigo, "SIN UM")
                 in if nombre = "" or not EsCodigoArt(codigo) or (sufijo <> "" and List.Contains(Unidades, sufijo)) then [Ins]
                     else nombre & " (" & unidad & ")", type nullable text)
@@ -118,7 +121,7 @@ let
     FnCod = (a as any) as nullable text =>
         let t = try Text.Trim(Text.From(a)) otherwise null
         in if t = null or not Text.Contains(t, " - ") then null else Text.BeforeDelimiter(t, " - "),
-    ConNiveles = Table.AddColumn(SinCodigo, "__N", each Arbol[FnNiveles](FnCod([Actividad]))),
+    ConNiveles = Table.AddColumn(SinCodigo, "__N", each Arbol[FnCC]([Centro de Costos])[FnNiveles](FnCod([Actividad]))),
     ConNivelesExp = Table.ExpandRecordColumn(ConNiveles, "__N", Arbol[NombresNivel]),
 
     // ---------- columnas que la hoja BD no necesita (igual que en los libros SINCO, mas las siempre vacias en Oracle) ----------

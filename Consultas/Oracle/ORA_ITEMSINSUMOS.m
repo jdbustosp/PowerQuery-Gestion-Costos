@@ -5,9 +5,11 @@
 //   VT Consumido  = Consumido
 // Actividad = fila del Cost Sheet cuyo ultimo segmento del CBS no esta en ceros, o que termina en ceros y no
 // tiene ningun CBS debajo (2026-12-22: 01-01-003-0-0-0). La suma da la fila Total del Cost Sheet.
+// 2026-12-22: una vez por centro de costos con informes (ORA_ARBOL[PorCC]) y se unen.
 let
-    Fuentes = ORA_FUENTES,
-    Arbol = ORA_ARBOL,
+    FnCentro = (Arbol as record) as table =>
+let
+    Fuentes = Arbol[Fuentes],
     FnNum = Fuentes[FnNum],
     Limpiar = Arbol[Limpiar],
     CC = Fuentes[CentroCostos],
@@ -51,4 +53,6 @@ let
             Capitulo = text, Subcapitulo = text, #"Cantidad Proyectado" = number, #"VT Proyectado" = number,
             #"Cantidad Consumido" = number, #"VT Consumido" = number])
 in
-    Table.Buffer(Filas)
+    Filas
+in
+    Table.Buffer(Table.Combine(List.Transform(ORA_ARBOL[PorCC], FnCentro)))

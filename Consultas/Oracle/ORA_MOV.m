@@ -4,9 +4,11 @@
 //   Orden/Contrato = Cantidad y Valor Orden (lo asegurado; igual a ASEGURADO.xls por proceso)
 //   Cortes         = Cantidad_2 y Valor Recepcion (recepciones / actas)
 // "CCAMBIOS SIN LINEAS" (asi viene escrito de Oracle) es un cambio de contrato sin CBS.
+// 2026-12-22: una vez por centro de costos con informes (ORA_ARBOL[PorCC]) y se unen.
 let
-    Fuentes = ORA_FUENTES,
-    Arbol = ORA_ARBOL,
+    FnCentro = (Arbol as record) as table =>
+let
+    Fuentes = Arbol[Fuentes],
     FnNum = Fuentes[FnNum],
     Limpiar = Arbol[Limpiar],
     CC = Fuentes[CentroCostos],
@@ -54,7 +56,9 @@ let
             Capitulo = niv[Nivel 1],
             Subcapitulo = if [Paquete] = "" then null else [Paquete]
         ]),
-    Resultado = Table.Buffer(Table.ExpandRecordColumn(Enriquecido, "__R",
-        {"Centro de Costos", "Codigo ins", "Ins", "Codigo act", "Actividad", "Capitulo", "Subcapitulo"}))
+    Resultado = Table.ExpandRecordColumn(Enriquecido, "__R",
+        {"Centro de Costos", "Codigo ins", "Ins", "Codigo act", "Actividad", "Capitulo", "Subcapitulo"})
 in
     Resultado
+in
+    Table.Buffer(Table.Combine(List.Transform(ORA_ARBOL[PorCC], FnCentro)))

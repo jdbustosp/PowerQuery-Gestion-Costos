@@ -14,12 +14,26 @@
 // Campos: Actividades (CBS, nombre, UM, Nivel 1..N), Insumos (filas de ppto),
 //         Nombres (record codigo -> nombre), FnActividad, FnNiveles, NombresNivel (N = nivel mas
 //         profundo del arbol, minimo 4), FnIns.
+// Varios centros (2026-12-22): un arbol por centro con informes. PorCC = lista de arboles (campo CC y Fuentes = su
+// record de ORA_FUENTES); FnCC(centro) = arbol de ese centro. Actividades e Insumos traen todos los centros, y
+// NombresNivel los niveles del mas profundo. Los demas campos sueltos son los del primer centro.
 let
-    Fuentes = ORA_FUENTES,
+    FnArbol = (Fuentes as record) as record =>
+let
     FnNum = Fuentes[FnNum],
-    Limpiar = (v as any) as text =>
+    LimpiarTexto = (v as any) as text =>
         let t = if v = null then "" else Text.From(v)
         in Text.Trim(Text.Replace(Text.Replace(Text.Replace(t, "#(lf)", " "), "#(cr)", " "), "#(00A0)", " ")),
+    // Varios centros: cada obra puede traer el CBS con 3 segmentos (01-01-003) o con 6 (01-01-003-0-0-0). Para que el
+    // mismo capitulo no salga dos veces se quitan los segmentos 4 a 6 cuando el centro los trae SIEMPRE en ceros
+    // (solo cuentan los codigos con esa forma; el Cost Sheet puede traer ademas los de otra estructura, X-10-35-10-0150-001).
+    ColasEnCeros = (tabla as any) as logical => if tabla = null then true
+        else List.AllTrue(List.Transform(Table.Column(tabla, Table.ColumnNames(tabla){0}), (v) =>
+            let s = Text.Split(LimpiarTexto(v), "-") in List.Count(s) <> 6 or Text.Length(Text.Combine(List.LastN(s, 3))) <> 3 or List.LastN(s, 3) = {"0", "0", "0"})),
+    Corto = Varios and ColasEnCeros(Fuentes[PRESUPUESTOS]) and ColasEnCeros(try Fuentes[CONTROL] otherwise null),
+    Limpiar = if not Corto then LimpiarTexto else (v as any) as text =>
+        let t = LimpiarTexto(v) in
+            if Text.EndsWith(t, "-0-0-0") and List.Count(Text.Split(t, "-")) = 6 then Text.Start(t, Text.Length(t) - 6) else t,
     EsCero = (s as text) as logical => s <> "" and Text.Select(s, {"0"}) = s,
     Segs = (c as text) as list => Text.Split(c, "-"),
     EsCBS = (c as text) as logical => List.Count(Segs(c)) >= 3,
@@ -126,6 +140,8 @@ let
         in if c = "" then null else if p = "" then c else c & " | " & p,
 
     Resultado = [
+        CC = Fuentes[CentroCostos],
+        Fuentes = Fuentes,
         FnCodAct = FnCodAct,
         Actividades = Actividades,
         Insumos = Insumos,
@@ -138,4 +154,25 @@ let
         FnNum = FnNum
     ]
 in
-    Resultado
+    Resultado,
+
+    PorCC = List.Buffer(List.Transform(ORA_FUENTES[PorCC], FnArbol)),
+    Uno = PorCC{0},
+    Varios = List.Count(ORA_FUENTES[Carpetas]) > 1,
+    NombresNivel = List.Last(List.Sort(List.Transform(PorCC, each [NombresNivel]), each List.Count(_))),
+    FnNorm = (v as any) as text => if v = null then "" else Text.Upper(Text.Trim(Text.From(v))),
+    MapaCC = Record.FromList(PorCC, List.Transform(PorCC, each FnNorm([CC]))),
+    // Centro sin informes todavia: sin niveles (no se toman los de otra etapa).
+    SinArbol = Uno & [FnNiveles = (cod as nullable text) as record => Record.FromList(List.Repeat({null}, List.Count(NombresNivel)), NombresNivel)],
+    // Fila sin centro o con uno desconocido: el primer arbol que tenga ese codigo.
+    Cualquiera = Uno & [FnNiveles = (cod as nullable text) as record =>
+        let l = List.Transform(PorCC, (a) => a[FnNiveles](cod)) in List.First(List.Select(l, each [Nivel 1] <> null), l{0})],
+    CarpetasNorm = List.Buffer(List.Transform(ORA_FUENTES[Carpetas], FnNorm)),
+    FnCC = (cc as any) as record =>
+        if not Varios then Uno
+        else let k = FnNorm(cc) in Record.FieldOrDefault(MapaCC, k, if List.Contains(CarpetasNorm, k) then SinArbol else Cualquiera),
+    ConCC = (campo as text) as table => Table.Combine(List.Transform(PorCC, (a) =>
+        Table.AddColumn(Record.Field(a, campo), "Centro de Costos", each a[CC], type text)))
+in
+    Uno & [PorCC = PorCC, FnCC = FnCC, Varios = Varios, NombresNivel = NombresNivel,
+        Actividades = ConCC("Actividades"), Insumos = ConCC("Insumos")]

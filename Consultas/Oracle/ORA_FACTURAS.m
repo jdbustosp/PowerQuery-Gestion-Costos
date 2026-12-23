@@ -6,8 +6,10 @@
 //   FacturaClave = letras y digitos en mayuscula sin ceros iniciales (igual a FnFacturaDin de la BD)
 // Se excluyen facturas canceladas o rechazadas (segundo Estatus, Estado ERP CANCELLED) y las
 // recepciones repetidas (misma Recepcion + Numero).
+// 2026-12-22: una vez por centro con informes (las ACP- se repiten entre obras; la OC es unica) y se unen.
 let
-    Fuentes = ORA_FUENTES,
+    FnCentro = (Fuentes as record) as table =>
+let
     FnNum = Fuentes[FnNum],
     T = Fuentes[FACTURACION],
     FnCol = (nombre as text) as list =>
@@ -45,5 +47,7 @@ let
     ConFuente = Table.AddColumn(ConClave, "Fuente", each "ORACLE", type text),
     Resultado = Table.SelectColumns(ConFuente, {"Fuente", "OC", "Documento", "NIT", "Factura", "Fecha", "Valor", "FacturaClave"})
 in
-    Table.Buffer(Value.ReplaceType(Resultado,
+    Resultado
+in
+    Table.Buffer(Value.ReplaceType(Table.Combine(List.Transform(ORA_FUENTES[PorCC], FnCentro)),
         type table [Fuente = text, OC = text, Documento = text, NIT = text, Factura = text, Fecha = date, Valor = number, FacturaClave = text]))

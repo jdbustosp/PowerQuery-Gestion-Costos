@@ -11,17 +11,19 @@
 //   Salidas/Reintegros -> #SALIDA = Registro, Cantidad Cons Cols = Cantidad, VT Cons Cols = Valor.
 //   Oracle no dice quien recibe el material: entradas y salidas llevan el proveedor de la OC
 //   (Juan, 2026-12-04: ya no se usa "(sin contratista Oracle)").
+// 2026-12-22: una vez por centro de costos con informes (ORA_ARBOL[PorCC]) y se unen.
 let
-    Arbol = ORA_ARBOL,
-    CC = ORA_FUENTES[CentroCostos],
+    FnCentro = (Arbol as record) as table =>
+let
+    CC = Arbol[CC],
     Div = (a as nullable number, b as nullable number) as nullable number => if a = null or b = null or b = 0 then null else a / b,
 
-    OC = Table.SelectRows(ORA_MOV, each [Fuente] = "COMPRAS"),
-    FnNum = ORA_FUENTES[FnNum],
+    OC = Table.SelectRows(ORA_MOV, each [Fuente] = "COMPRAS" and [Centro de Costos] = CC),
+    FnNum = Arbol[FnNum],
     Limpiar = Arbol[Limpiar],
 
     // ---------- Almacen ----------
-    A = ORA_FUENTES[ALMACEN],
+    A = Arbol[Fuentes][ALMACEN],
     FnColA = (nombre as text) as list =>
         if Table.HasColumns(A, nombre) then Table.Column(A, nombre)
         else error Error.Record("Columna no encontrada", "ENTRADAS Y SALIDAS.xls: falta la columna '" & nombre & "'",
@@ -68,7 +70,7 @@ let
         #"Cantidad Cons Cols" = null, #"VT Cons Cols" = null, Tipo = "COMPRAS"])),
 
     OtrosProcesos = {"GESTION RECURSOS HUMANOS", "CAJA MENOR", "SERVICIO PUBLICO", "COSTOS DISTRIBUIBLES"},
-    Otros = Table.SelectRows(ORA_ASEGURADO, each List.Contains(OtrosProcesos, [Proceso]) and ([VT] ?? 0) <> 0),
+    Otros = Table.SelectRows(ORA_ASEGURADO, each [Centro de Costos] = CC and List.Contains(OtrosProcesos, [Proceso]) and ([VT] ?? 0) <> 0),
     DeOtros = Table.FromRecords(List.Transform(Table.ToRecords(Otros), (r) =>
         let esCbs = List.Count(Text.Split(r[CBS], "-")) >= 3 in [
         #"Centro de Costos" = CC, #"Codigo ins" = if r[Articulo] = "" then null else r[Articulo],
@@ -90,4 +92,6 @@ let
         #"VT Cons Cols" = number, Tipo = text],
     Resultado = Value.ReplaceType(Table.Combine({DeOC, DeOtros, DeAlm}), Tipos)
 in
-    Table.Buffer(Resultado)
+    Resultado
+in
+    Table.Buffer(Table.Combine(List.Transform(ORA_ARBOL[PorCC], FnCentro)))
