@@ -6,7 +6,8 @@ let
         "# CC - Comparativo", "# CC", "Comparativo"
     },
     Libro = ORA_DESCARGAS_LIBRO,
-    Origen = Libro{[Item = "DESCARGA", Kind = "Table"]}[Data],
+    // sin archivo de descargas = sin filas; archivo sin la tabla DESCARGA = error
+    Origen = if Table.IsEmpty(Libro) then #table(Columnas, {}) else Libro{[Item = "DESCARGA", Kind = "Table"]}[Data],
     Seleccion = Table.SelectColumns(Origen, Columnas),
     Texto = (v as any) as nullable text => if v = null then null else Text.Trim(Text.From(v)),
     ConTextos = Table.TransformColumns(Seleccion,

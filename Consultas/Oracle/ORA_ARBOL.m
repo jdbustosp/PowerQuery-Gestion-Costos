@@ -6,6 +6,8 @@
 //   CBS (>= 3 segmentos), ultimo en ceros  -> nodo del arbol (capitulos y niveles)
 //   CBS, ultimo segmento distinto de cero  -> ACTIVIDAD
 //   codigo de 2 segmentos (Z410300-0076)   -> INSUMO de la actividad anterior
+//   CBS en ceros seguido de un INSUMO      -> ACTIVIDAD (2026-12-22: hay presupuestos cuyas actividades
+//                                             terminan en ceros, 01-01-003-0-0-0)
 // Niveles de una actividad = sus ancestros que existen en el arbol, poniendo en ceros sus
 // segmentos finales (misma regla que PLANTILLA_PPTO_ORACLE de SINCO-SINCO). Nombres de nodo:
 // PRESUPUESTOS y, si falta, el Cost Sheet (CONTROL.xlsx).
@@ -42,9 +44,16 @@ let
         else if EsCBS(c) then (if EsCero(List.Last(Segs(c))) then "NODO" else "ACTIVIDAD")
         else if List.Count(Segs(c)) = 2 then "INSUMO"
         else null, type text),
-    ConPaquete = Table.FillDown(Table.AddColumn(Clasif, "Paquete", each if [Clase] = "PAQUETE" then [Desc] else null, type text), {"Paquete"}),
+    // la fila siguiente decide si un CBS en ceros es nodo o actividad (tiene insumos debajo)
+    ClasifUtil = Table.Buffer(Table.SelectRows(Clasif, each [Clase] <> null)),
+    ClasesFinales = List.Transform(List.Zip({ClasifUtil[Clase], List.Skip(ClasifUtil[Clase], 1)}), (p) =>
+        if p{0} = "NODO" and p{1} = "INSUMO" then "ACTIVIDAD" else p{0}),
+    Clasif2 = Table.FromColumns(
+        Table.ToColumns(Table.RemoveColumns(ClasifUtil, {"Clase"})) & {ClasesFinales},
+        Table.ColumnNames(Table.RemoveColumns(ClasifUtil, {"Clase"})) & {"Clase"}),
+    ConPaquete = Table.FillDown(Table.AddColumn(Clasif2, "Paquete", each if [Clase] = "PAQUETE" then [Desc] else null, type text), {"Paquete"}),
     ConAct = Table.FillDown(Table.AddColumn(ConPaquete, "CBS", each if [Clase] = "ACTIVIDAD" then [Cod] else null, type text), {"CBS"}),
-    Utiles = Table.Buffer(Table.SelectRows(ConAct, each [Clase] <> null)),
+    Utiles = Table.Buffer(ConAct),
 
     // ---------- nombres de nodos y actividades ----------
     NodosPpto = Table.SelectRows(Utiles, each [Clase] = "NODO" or [Clase] = "ACTIVIDAD"),

@@ -3,7 +3,8 @@
 // actividad CBS (sin insumo ni paquete), asi que hay una fila por actividad:
 //   VT Proyectado = Asegurado Actual + Por Asegurar (proyeccion del constructor)
 //   VT Consumido  = Consumido
-// Actividad = fila del Cost Sheet cuyo ultimo segmento del CBS no esta en ceros.
+// Actividad = fila del Cost Sheet cuyo ultimo segmento del CBS no esta en ceros, o que termina en ceros y no
+// tiene ningun CBS debajo (2026-12-22: 01-01-003-0-0-0). La suma da la fila Total del Cost Sheet.
 let
     Fuentes = ORA_FUENTES,
     Arbol = ORA_ARBOL,
@@ -19,8 +20,17 @@ let
         List.Transform(Table.Column(Control, Cols{0}), Limpiar),
         FnCol("Asegurado Actual"), FnCol("Por Asegurar"), FnCol("Consumido")},
         {"CBS", "Asegurado", "PorAsegurar", "Consumido"}),
+    EsCero = (s as text) as logical => Text.Select(s, {"0"}) = s,
+    // segmentos del CBS sin los ceros del final (siempre queda el primero)
+    SegsUtiles = (c as text) as list =>
+        let s = Text.Split(c, "-") in {s{0}} & List.Reverse(List.Skip(List.Reverse(List.Skip(s, 1)), EsCero)),
+    Codigos = List.Distinct(List.Select(Base[CBS], (c) => List.Count(Text.Split(c, "-")) >= 3)),
+    Padres = List.Distinct(List.Combine(List.Transform(Codigos, (c) =>
+        let s = SegsUtiles(c) in List.Transform(List.Numbers(1, List.Count(s) - 1), (k) => Text.Combine(List.FirstN(s, k), "-"))))),
+    ConHijos = Record.FromList(List.Repeat({true}, List.Count(Padres)), Padres),
     EsActividad = (c as text) as logical =>
-        let s = Text.Split(c, "-") in List.Count(s) >= 3 and Text.Select(List.Last(s), {"0"}) <> List.Last(s),
+        let s = Text.Split(c, "-") in List.Count(s) >= 3 and
+            (not EsCero(List.Last(s)) or not Record.HasFields(ConHijos, Text.Combine(SegsUtiles(c), "-"))),
     Hojas = Table.Group(Table.SelectRows(Base, each EsActividad([CBS])), {"CBS"}, {
         {"VT Proyectado", each List.Sum(List.Transform([Asegurado], (v) => v ?? 0)) + List.Sum(List.Transform([PorAsegurar], (v) => v ?? 0)), type number},
         {"VT Consumido", each List.Sum(List.Transform([Consumido], (v) => v ?? 0)), type number}}),
