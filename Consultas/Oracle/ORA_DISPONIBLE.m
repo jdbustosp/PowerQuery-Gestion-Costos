@@ -85,7 +85,9 @@ let
             let s = if [Subcapitulo] = null then "" else Text.Trim(Text.From([Subcapitulo]))
             in if s <> "" then FnOverrideSubcapDD([Subcapitulo]) else (if [__Sep] <> null then [__Sep][Subcap] else null), type text),
     DetCC_ConNorm = Table.AddColumn(Table.AddColumn(DetCC_Derivado,
-        "ActNorm", each FnRemoveAccentsSymbols([ActClave]), type text),
+        // con el Subcapitulo lleno, la clave quita la cola del nombre igual que en el ppto (2026-12-23): si el nombre termina
+        // en su propio subcapitulo ("... - IMPREVISTOS"), no cruzaba y quedaba adjudicado y ademas por adjudicar completo
+        "ActNorm", each FnRemoveAccentsSymbols(FnActClavePPTO([ActClave], [Subcapitulo])), type text),
         "SubcapNorm", each FnRemoveAccentsSymbols(if [SubcapClave] = null then "" else [SubcapClave]), type text),
 
     // ============================================================
